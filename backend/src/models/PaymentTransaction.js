@@ -19,6 +19,11 @@ const paymentTransactionSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
+  billingCycle: {
+    type: String,
+    enum: ['MONTHLY', 'ANNUAL'],
+    default: 'MONTHLY'
+  },
   gateway: {
     type: String,
     enum: ['RAZORPAY', 'STRIPE', 'DEMO'],

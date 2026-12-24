@@ -157,7 +157,6 @@ To enable 24/7 WhatsApp inventory management, please upgrade your subscription i
   }
 };
 
-const jwt = require('jsonwebtoken');
 const User = require('../../models/User');
 
 /**
@@ -175,57 +174,10 @@ exports.simulateMessage = async (req, res) => {
       });
     }
 
-    let authenticated = false;
-    let securityContext = null;
-    let resolvedUser = null;
-    let error = null;
-
-    if (phone && String(phone).trim()) {
-      const resolution = await phoneResolver.resolveSecurityContext(phone);
-      authenticated = resolution.authenticated;
-      securityContext = resolution.securityContext;
-      resolvedUser = resolution.user;
-      error = resolution.error;
-    } else {
-      // Check auth token if phone not supplied in payload
-      const authHeader = req.headers.authorization;
-      const cookieToken = req.cookies?.authToken;
-      const token = cookieToken || (authHeader?.startsWith('Bearer ') ? authHeader.split(' ')[1] : null);
-
-      if (token && process.env.JWT_SECRET) {
-        try {
-          const decoded = jwt.verify(token, process.env.JWT_SECRET);
-          const userId = decoded._id || decoded.id || decoded.userId;
-          const userDoc = await User.findById(userId);
-          if (userDoc && userDoc.isActive) {
-            resolvedUser = userDoc;
-            authenticated = true;
-            securityContext = {
-              tenantId: userDoc.tenantId ? String(userDoc.tenantId) : null,
-              userId: userDoc._id,
-              userName: userDoc.name,
-              role: userDoc.role,
-              source: 'whatsapp'
-            };
-            phone = userDoc.phone || '9999999999';
-          }
-        } catch {
-          // Token verification failed or expired
-        }
-      }
-    }
-
-    if (!authenticated || !securityContext) {
-      return res.status(403).json({
-        success: false,
-        authenticated: false,
-        error: error || 'UNREGISTERED_PHONE',
-        message: phone
-          ? `Phone number ${phone} is not linked to any active AcuStock user account.`
-          : 'Please provide a registered phone number or log in to simulate WhatsApp assistant queries.'
-      });
-    }
-
+    const resolvedUser = await User.findById(req.userId);
+    const { SecurityContext } = require('../core/context');
+    const securityContext = new SecurityContext({ user: resolvedUser, tenantId: req.tenantId, source: 'whatsapp' });
+    phone = resolvedUser.phone;
     const botResponse = await agent.chat({
       prompt: message,
       history: [],

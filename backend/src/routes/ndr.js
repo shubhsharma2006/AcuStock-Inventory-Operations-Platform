@@ -21,6 +21,7 @@ router.post('/webhook', async (req, res) => {
     }
 
     const result = await NdrService.ingestNdrEvent({
+      tenantId: req.tenantId,
       shipmentId,
       awb,
       carrier: carrier || 'BIGSHIP',

@@ -95,6 +95,22 @@ async function main() {
     console.log('   ℹ️  REDIS_URL not configured — High-performance In-Memory cache fallback active');
   }
 
+  // 5. Commercial Payment Gateway Readiness (PAYMENT_MODE=live)
+  console.log('\n5. Checking Payment Gateway Readiness...');
+  const paymentMode = (process.env.PAYMENT_MODE || 'demo').toLowerCase().trim();
+  if (paymentMode === 'live') {
+    const hasRazorpay = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET && process.env.RAZORPAY_WEBHOOK_SECRET);
+    const hasStripe = Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET);
+    if (!hasRazorpay && !hasStripe) {
+      console.error('   ❌ PAYMENT_MODE=live requires complete Razorpay OR Stripe API + webhook secrets');
+      passed = false;
+    } else {
+      console.log(`   ✅ PAYMENT_MODE=live configured (${[hasRazorpay && 'Razorpay', hasStripe && 'Stripe'].filter(Boolean).join(', ')})`);
+    }
+  } else {
+    console.log(`   ℹ️  PAYMENT_MODE=${paymentMode} (sandbox/demo mode)`);
+  }
+
   console.log('\n========================================');
   if (passed) {
     console.log('🎉 ALL CRITICAL PRE-FLIGHT CHECKS PASSED');

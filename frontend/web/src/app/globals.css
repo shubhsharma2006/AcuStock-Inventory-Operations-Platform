@@ -781,4 +781,49 @@ a,
   }
 }
 
+/* ============================================================
+   MODERN WEB GUIDANCE: FORM ACCESSIBILITY & VALIDATION
+   ============================================================ */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.mwg-accent-control {
+  accent-color: #f59e0b;
+}
+
+.mwg-input:is(:user-invalid, .user-invalid-fallback) {
+  border-color: rgb(251 113 133 / 0.75);
+  background-color: rgb(251 113 133 / 0.06);
+}
+
+.mwg-input:is(:user-valid, .user-valid-fallback) {
+  border-color: rgb(52 211 153 / 0.55);
+}
+
+.mwg-error-msg {
+  display: none;
+}
+
+.mwg-field:has(.mwg-input:is(:user-invalid, .user-invalid-fallback)) .mwg-error-msg {
+  display: flex;
+}
+
+.mwg-field:has(.mwg-input:is(:user-invalid, .user-invalid-fallback)) .mwg-rules-list {
+  color: rgb(253 164 175);
+}
+
+.mwg-field:has(.mwg-input:is(:user-valid, .user-valid-fallback)) .mwg-rules-list {
+  visibility: hidden;
+}
+
+
 

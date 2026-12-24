@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const redisService = require('./redis.service');
 const logger = require('../utils/logger');
 
-const instanceId = process.env.HOSTNAME || process.env.CONTAINER_ID || `worker-${crypto.randomBytes(4).toString('hex')}`;
+const instanceId = `${process.env.HOSTNAME || process.env.CONTAINER_ID || 'worker'}-${crypto.randomUUID()}`;
 const heldLocks = new Map();
 
 /**
@@ -27,22 +27,27 @@ async function acquireLeaderLock(lockKey = 'acustock:leader:crons', ttlSeconds =
 
         // Setup background heartbeat to extend TTL while this node is alive
         if (!heldLocks.has(lockKey)) {
+          // Allow several missed ticks while Sentinel promotes a replica. If
+          // replication lost the lease, recover only when nobody else owns it.
           const heartbeatInterval = setInterval(async () => {
+            if (!redisService.isRedisConnected || !redisService.client) return;
             try {
-              if (redisService.isRedisConnected && redisService.client) {
-                const currentOwner = await redisService.client.get(lockKey);
-                if (currentOwner === instanceId) {
-                  await redisService.client.expire(lockKey, ttlSeconds);
-                } else {
-                  clearInterval(heartbeatInterval);
-                  heldLocks.delete(lockKey);
-                  logger.warn(`⚠️  Distributed lock '${lockKey}' lost or superseded by another instance`);
-                }
+              const renewed = await redisService.client.eval(
+                `local owner = redis.call('get', KEYS[1])
+                 if owner and owner ~= ARGV[1] then return 0 end
+                 redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[2])
+                 return 1`,
+                1, lockKey, instanceId, ttlSeconds
+              );
+              if (!renewed && heldLocks.get(lockKey) === heartbeatInterval) {
+                clearInterval(heartbeatInterval);
+                heldLocks.delete(lockKey);
+                logger.warn(`Lost distributed lock '${lockKey}' to another instance`);
               }
             } catch (err) {
               logger.warn(`Failed to renew distributed lock heartbeat for '${lockKey}':`, err.message);
             }
-          }, Math.max(5000, Math.floor((ttlSeconds * 1000) / 2)));
+          }, Math.max(250, Math.floor(ttlSeconds * 1000 / 4)));
 
           heldLocks.set(lockKey, heartbeatInterval);
         }
@@ -58,6 +63,9 @@ async function acquireLeaderLock(lockKey = 'acustock:leader:crons', ttlSeconds =
       logger.warn(`Redis distributed lock check failed (${lockKey}):`, err.message);
     }
   }
+
+  // A replica must never elect itself locally when the shared store is unavailable.
+  if (process.env.REDIS_URL) return false;
 
   // In-memory fallback for local dev or when Redis is absent
   if (!heldLocks.has(lockKey)) {
@@ -81,9 +89,11 @@ async function releaseLeaderLock(lockKey = 'acustock:leader:crons') {
 
   if (redisService.isRedisConnected && redisService.client) {
     try {
-      const currentOwner = await redisService.client.get(lockKey);
-      if (currentOwner === instanceId) {
-        await redisService.client.del(lockKey);
+      const released = await redisService.client.eval(
+        "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0",
+        1, lockKey, instanceId
+      );
+      if (released) {
         logger.info(`🔓 Distributed lock '${lockKey}' released by [${instanceId}]`);
       }
     } catch (err) {

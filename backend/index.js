@@ -5,7 +5,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const cookieParser = require('cookie-parser');
-const morgan = require('morgan');
+
 const http = require('http');
 const path = require('path');
 const { Server } = require('socket.io');
@@ -30,7 +30,20 @@ if (process.env.SENTRY_DSN) {
     dsn:              process.env.SENTRY_DSN,
     environment:      process.env.NODE_ENV || 'development',
     tracesSampleRate: parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE || '0.1'),
-    release:          process.env.npm_package_version
+    release:          process.env.APP_RELEASE || process.env.GITHUB_SHA || process.env.npm_package_version,
+    sendDefaultPii: false,
+    beforeSend(event) {
+      const values = event.exception?.values?.map(exception => ({
+        type: 'ApplicationError', value: 'Server error', stacktrace: { frames: exception.stacktrace?.frames?.map(({ filename, lineno, colno }) => ({
+          filename: filename?.split(/[?#]/)[0].match(/(?:^|\/)((?:src\/[\w./-]+|index)\.js)$/)?.[1] || 'external',
+          lineno, colno,
+        })) },
+      }));
+      return { event_id: event.event_id, timestamp: event.timestamp, level: event.level,
+        environment: event.environment, release: event.release, exception: { values },
+        tags: { requestId: diagnosticsContext.getStore()?.requestId } };
+    },
+    beforeSendTransaction: () => null
   });
   console.log('🔍 Sentry error tracking enabled');
 }
@@ -121,6 +134,8 @@ const dashboardRoutes     = require('./src/routes/dashboard');
 const searchRoutes         = require('./src/routes/search');
 const transporterRoutes    = require('./src/routes/transporters');
 const lotRoutes            = require('./src/routes/lots');
+const pharmacyRoutes       = require('./src/routes/pharmacy');
+const intelligenceRoutes   = require('./src/routes/intelligence');
 const cycleCountRoutes     = require('./src/routes/cycle-counts');
 const reorderRoutes        = require('./src/routes/reorder');
 const packageRoutes        = require('./src/routes/packages');
@@ -156,6 +171,11 @@ const { startReportScheduler }          = require('./src/services/reportSchedule
 const { verifyEmailConfig }             = require('./src/services/email.service');
 
 const app = express();
+const { diagnostics, handleError, context: diagnosticsContext } = require('./src/core/monitoring/diagnostics');
+app.use((req, res, next) => {
+  if (Sentry) req.activeTraceId = Sentry.getActiveSpan()?.spanContext().traceId;
+  diagnostics(req, res, next);
+});
 const PORT = process.env.PORT || 5001;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
@@ -360,6 +380,7 @@ app.use(cors({
       callback(new Error('Not allowed by CORS'));
     }
   },
+  exposedHeaders: ['X-Request-Id'],
   credentials: true
 }));
 
@@ -379,10 +400,14 @@ if (process.env.REDIS_URL) {
   const Redis = require('ioredis');
   const { RedisStore } = require('rate-limit-redis');
   const rateLimitRedis = new Redis(process.env.REDIS_URL, {
-    maxRetriesPerRequest: 1,
+    maxRetriesPerRequest: 20,
+    commandTimeout: 8000,
+    reconnectOnError: err => err.message.startsWith('READONLY') ? 2 : false,
     enableOfflineQueue: true
   });
-  rateLimitStore = new RedisStore({
+  rateLimitRedis.on('error', err => logger.warn('Rate limiter Redis unavailable', { code: err.code }));
+  rateLimitStore = scope => new RedisStore({
+    prefix: `acustock:rl:${scope}:`,
     sendCommand: (...args) => rateLimitRedis.call(...args)
   });
 } else if (IS_PRODUCTION) {
@@ -393,11 +418,11 @@ if (process.env.REDIS_URL) {
 // General API rate limit - more permissive for dashboard usage
 const generalLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute window
-  max: 300, // 300 requests per minute per IP (5 requests/second average)
+  max: process.env.NODE_ENV === 'test' && process.env.POS_LOAD_TEST === '1' ? 6000 : 300,
   message: { message: 'Too many requests from this IP, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
-  ...(rateLimitStore ? { store: rateLimitStore } : {}),
+  ...(rateLimitStore ? { store: rateLimitStore('general') } : {}),
   skip: (req) => {
     // Skip rate limiting ONLY in explicit development mode
     return process.env.NODE_ENV === 'development';
@@ -410,7 +435,7 @@ const authLimiter = rateLimit({
   message: { message: 'Too many login attempts, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
-  ...(rateLimitStore ? { store: rateLimitStore } : {})
+  ...(rateLimitStore ? { store: rateLimitStore('auth') } : {})
 });
 
 app.use('/api/', generalLimiter);
@@ -425,7 +450,7 @@ const mfaLimiter = rateLimit({
   message: { message: 'Too many 2FA attempts, please wait before trying again.' },
   standardHeaders: true,
   legacyHeaders: false,
-  ...(rateLimitStore ? { store: rateLimitStore } : {})
+  ...(rateLimitStore ? { store: rateLimitStore('mfa') } : {})
 });
 app.use('/api/auth/2fa/authenticate', mfaLimiter);
 
@@ -438,7 +463,7 @@ const userWriteLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   validate: { keyGeneratorIpFallback: false },
-  ...(rateLimitStore ? { store: rateLimitStore } : {}),
+  ...(rateLimitStore ? { store: rateLimitStore('write') } : {}),
   keyGenerator: (req) => {
     if (req.userId) return `user:${req.userId}`;
     const token = req.cookies?.authToken || (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
@@ -480,17 +505,6 @@ const sendError = (res, statusCode = 500, message = 'Internal Server Error', det
   });
 };
 
-// Use Morgan for HTTP request logging (skip in test environment, skip health checks)
-if (process.env.NODE_ENV !== 'test') {
-  app.use(morgan(IS_PRODUCTION ? 'combined' : 'dev', { 
-    stream: { write: message => logger.info(message.trim()) },
-    skip: (req) =>
-      req.path === '/api/health' ||
-      req.path === '/api/health/live' ||
-      req.path === '/api/ready'
-  }));
-}
-
 // Body parsing middleware
 // 100kb is ample for any legitimate JSON payload in this API.
 // 10mb was dangerously high — a crafted large body would burn CPU parsing
@@ -498,7 +512,7 @@ if (process.env.NODE_ENV !== 'test') {
 app.use(express.json({
   limit: '100kb',
   verify: (req, _res, buffer) => {
-    if (req.originalUrl && req.originalUrl.startsWith('/api/billing/webhook')) {
+    if (req.originalUrl && (req.originalUrl.startsWith('/api/billing/webhook') || /^\/api\/(?:v1\/)?ai\/whatsapp\/webhook\/?(?:\?|$)/i.test(req.originalUrl))) {
       req.rawBody = Buffer.from(buffer);
     }
   }
@@ -541,6 +555,7 @@ app.use((req, _res, next) => {
 // DATABASE CONNECTION
 // ============================================================
 const mongoOptions = {
+  monitorCommands: true,
   maxPoolSize: parseInt(process.env.MONGO_MAX_POOL_SIZE || '100', 10),
   minPoolSize: parseInt(process.env.MONGO_MIN_POOL_SIZE || '10', 10),
   maxIdleTimeMS: 30000,
@@ -553,6 +568,10 @@ const connectWithRetry = async (attempt = 1) => {
     // Fail-safe execution timeout: terminates runaway unindexed queries after 5 seconds
     mongoose.set('maxTimeMS', 5000);
     await mongoose.connect(process.env.MONGODB_URI, mongoOptions);
+    const { migrateWarehouseLotIndex } = require('./src/migrations/warehouseLotIndex');
+    const lots = require('./src/models/InventoryLot');
+    await migrateWarehouseLotIndex(mongoose.connection.db.collection(lots.collection.name));
+    require('./src/core/monitoring/database').observe(mongoose.connection.getClient());
     logger.info('✅ MongoDB connected');
     logger.info(`📊 Database: ${mongoose.connection.name}`);
 
@@ -632,6 +651,18 @@ const connectWithRetry = async (attempt = 1) => {
       // Delivery tracking background poller (leader only)
       const { startTrackingPoller } = require('./src/services/tracking/trackingPoller');
       startTrackingPoller();
+
+      // Daily Intelligence Morning Digest & Loss Prevention scan (leader only)
+      const { runDailyIntelligenceDigestForAllTenants } = require('./src/services/lossPreventionService');
+      const runDigest = async () => {
+        try {
+          await runDailyIntelligenceDigestForAllTenants();
+        } catch (err) {
+          logger.error('Daily intelligence digest failed:', err.message);
+        }
+      };
+      setInterval(runDigest, 24 * 60 * 60 * 1000);
+      logger.info('⏰ Daily Intelligence Morning Digest cron started (leader worker)');
     } else {
       logger.info(`⏰ Background crons skipped (secondary worker or non-leader replica)`);
     }
@@ -652,21 +683,6 @@ const connectWithRetry = async (attempt = 1) => {
 };
 
 connectWithRetry();
-
-// Request ID tracing — placed before routes so all handlers can access req.requestId
-app.use((req, res, next) => {
-  req.requestId = req.headers['x-request-id'] || `req-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  res.setHeader('x-request-id', req.requestId);
-
-  // Prometheus request latency and count tracking
-  const start = Date.now();
-  res.on('finish', () => {
-    const duration = Date.now() - start;
-    metricsService.recordHttpRequest(req.method, req.route?.path || req.path, res.statusCode, duration);
-  });
-
-  next();
-});
 
 // Tenant resolution — reads X-Tenant-ID header / subdomain slug
 app.use('/api/', resolveTenant);
@@ -849,6 +865,8 @@ app.use('/api/activity',        activityRoutes);
 app.use('/api/search',          searchRoutes);
 app.use('/api/transporters',    transporterRoutes);
 app.use('/api/lots',            lotRoutes);
+app.use('/api/pharmacy',        pharmacyRoutes);
+app.use('/api/intelligence',    intelligenceRoutes);
 app.use('/api/cycle-counts',    cycleCountRoutes);
 app.use('/api/reorder',         reorderRoutes);
 app.use('/api/packages',        packageRoutes);
@@ -861,6 +879,7 @@ app.use('/api/webhooks',        webhookRoutes);
 app.use('/api/webhooks',        ecommerceWebhookRoutes);
 app.use('/api/reservations',    reservationRoutes);
 app.use('/api/docs',            docsRoutes);
+app.use('/api/ops', require('./src/routes/ops'));
 app.use('/api/metrics',         metricsRoutes);
 app.use('/api/ai',              aiRouter);
 // CSV exports (mounted at root /api so paths like /api/stock/export/csv work)
@@ -950,41 +969,10 @@ app.use((req, res) => {
 // Sentry error handler — must come before any other error middleware
 if (Sentry) Sentry.setupExpressErrorHandler(app);
 
-// Global error handler
-app.use((err, req, res, next) => {
-  logger.error('Error:', err);
-
-  let statusCode = err.statusCode || 500;
-  let message = 'Internal Server Error';
-  let details = undefined;
-
-  // Handle Mongoose validation errors
-  if (err.name === 'ValidationError') {
-    statusCode = 400;
-    message = 'Validation Error';
-    details = Object.values(err.errors).map(val => val.message);
-  } else if (err.name === 'CastError' && err.kind === 'ObjectId') {
-    // Handle invalid ObjectId format
-    statusCode = 400;
-    message = 'Invalid ID format';
-    details = `Invalid ID: ${err.value}`;
-  } else if (process.env.NODE_ENV === 'development') {
-    // In development only: expose error details for debugging
-    message = err.message;
-    details = err.stack;
-  }
-  // Production: message stays 'Internal Server Error', details stays undefined
-  // — never leak stack traces or internal paths to clients
-
-  res.status(statusCode).json({
-    success: false,
-    error: message,
-    ...(details ? { details } : {})
-  });
-});
+app.use(handleError);
 
 // Start server
-server.listen(PORT, () => {
+server.listen(PORT, process.env.NODE_ENV === 'test' && process.env.POS_LOAD_TEST === '1' ? '127.0.0.1' : undefined, () => {
   logger.info('============================================');
   logger.info('🚀 AcuStock API Server Started');
   logger.info('============================================');
@@ -1024,7 +1012,9 @@ const gracefulShutdown = async (signal) => {
     });
     
     try {
+      await require('./src/services/distributedLock').releaseLeaderLock();
       await mongoose.connection.close();
+      await require('./src/core/monitoring/telemetry').shutdown();
       logger.info('MongoDB connection closed.');
       process.exit(0);
     } catch (err) {

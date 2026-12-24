@@ -1,5 +1,6 @@
 "use client";
 
+import { useMyModules } from "@/hooks/use-module-permission";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
@@ -117,6 +118,7 @@ function ShortageResolution({ transferId, line }: { transferId: string; line: Tr
 }
 
 export default function StockTransfersPage() {
+  const { canAct } = useMyModules();
   const queryClient = useQueryClient();
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [selectedTransferForShip, setSelectedTransferForShip] = useState<StockTransfer | null>(null);
@@ -197,7 +199,7 @@ export default function StockTransfersPage() {
           <button
             id="new-transfer-btn"
             type="button"
-            onClick={() => setShowCreateModal(true)}
+            disabled={!canAct("inventory.transfer.create")} onClick={() => setShowCreateModal(true)}
             className="inline-flex items-center gap-2 rounded-2xl bg-amber-400 px-4 py-2 text-sm font-semibold text-slate-950 shadow-lg shadow-amber-400/20 transition hover:bg-amber-300"
           >
             <span>+ New Transfer</span>
@@ -284,10 +286,10 @@ export default function StockTransfersPage() {
 
                     <td className="px-5 py-4">
                       <div className="flex items-center gap-2">
-                        {trf.status === "RECEIVED" && trf.items.filter(line => Boolean(line._id && (line.shortageQuantity ?? 0) > 0)).map(line =>
+                        {canAct("inventory.transfer.approve") && trf.status === "RECEIVED" && trf.items.filter(line => Boolean(line._id && (line.shortageQuantity ?? 0) > 0)).map(line =>
                           <ShortageResolution key={line._id} line={line} transferId={trf._id} />
                         )}
-                        {trf.status === "DRAFT" ? (
+                        {canAct("inventory.transfer.approve") && trf.status === "DRAFT" ? (
                           <button
                             type="button"
                             onClick={() => { setNotice(""); approveMutation.mutate(trf._id); }}
@@ -300,7 +302,7 @@ export default function StockTransfersPage() {
 
                         {approveMutation.error && approveMutation.variables === trf._id && <p role="alert" className="text-xs text-rose-300">{approveMutation.error.message}</p>}
 
-                        {trf.status === "APPROVED" ? (
+                        {canAct("inventory.transfer.dispatch") && trf.status === "APPROVED" ? (
                           <button
                             type="button"
                             onClick={() => { setNotice(""); shipMutation.reset(); setSelectedTransferForShip(trf); }}
@@ -311,7 +313,7 @@ export default function StockTransfersPage() {
                           </button>
                         ) : null}
 
-                        {trf.status === "IN_TRANSIT" ? (
+                        {canAct("inventory.transfer.receive") && trf.status === "IN_TRANSIT" ? (
                           <button
                             type="button"
                             onClick={() => { setNotice(""); receiveMutation.reset(); setSelectedTransferForReceive(trf); }}
@@ -321,7 +323,7 @@ export default function StockTransfersPage() {
                           </button>
                         ) : null}
 
-                        {trf.status !== "RECEIVED" && trf.status !== "CANCELLED" ? (
+                        {canAct("inventory.transfer.approve") && trf.status !== "RECEIVED" && trf.status !== "CANCELLED" ? (
                           <button
                             type="button"
                             onClick={() => { setNotice(""); cancelMutation.reset(); setCancelTarget(trf); }}
@@ -397,9 +399,25 @@ function CreateTransferModal({ onClose, onCreated }: { onClose: () => void; onCr
   const queryClient = useQueryClient();
   const [fromWarehouse, setFromWarehouse] = useState("");
   const [toWarehouse, setToWarehouse] = useState("");
-  const [items, setItems] = useState<{ productId: string; quantity: number }[]>([
-    { productId: "", quantity: 1 }
+  const [items, setItems] = useState<{ productId: string; quantity: number; lotId?: string }[]>([
+    { productId: "", quantity: 1, lotId: "" }
   ]);
+
+  const { data: lotSummaryData } = useQuery({
+    queryKey: ["transfer-source-lots", fromWarehouse],
+    queryFn: () =>
+      apiFetch<{
+        lots?: Array<{
+          _id: string;
+          lotNumber: string;
+          expiryDate?: string;
+          remainingQty: number;
+          productId?: { _id: string } | string;
+        }>;
+      }>(`/pharmacy/batches?warehouseId=${encodeURIComponent(fromWarehouse)}`).catch(() => ({ lots: [] })),
+    enabled: Boolean(fromWarehouse),
+  });
+  const sourceLots = lotSummaryData?.lots || [];
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -444,7 +462,7 @@ function CreateTransferModal({ onClose, onCreated }: { onClose: () => void; onCr
   });
 
   function addItemRow() {
-    setItems([...items, { productId: "", quantity: 1 }]);
+    setItems([...items, { productId: "", quantity: 1, lotId: "" }]);
   }
 
   function removeItemRow(index: number) {
@@ -452,10 +470,13 @@ function CreateTransferModal({ onClose, onCreated }: { onClose: () => void; onCr
     setItems(items.filter((_, i) => i !== index));
   }
 
-  function updateItemRow(index: number, field: "productId" | "quantity", value: string | number) {
+  function updateItemRow(index: number, field: "productId" | "quantity" | "lotId", value: string | number) {
     const updated = [...items];
     if (field === "productId") {
       updated[index].productId = String(value);
+      updated[index].lotId = "";
+    } else if (field === "lotId") {
+      updated[index].lotId = String(value);
     } else {
       updated[index].quantity = Math.max(1, Number(value));
     }
@@ -486,6 +507,7 @@ function CreateTransferModal({ onClose, onCreated }: { onClose: () => void; onCr
       items: validItems.map((it) => ({
         product: it.productId,
         quantity: it.quantity,
+        ...(it.lotId ? { lotId: it.lotId } : {}),
       })),
       notes: notes.trim() || undefined,
     });
@@ -550,40 +572,62 @@ function CreateTransferModal({ onClose, onCreated }: { onClose: () => void; onCr
               </button>
             </div>
 
-            {items.map((row, idx) => (
-              <div key={idx} className="flex items-center gap-2">
-                <div className="flex-1 min-w-0">
-                  <SearchableSelect
-                    value={row.productId}
-                    onChange={(val) => updateItemRow(idx, "productId", val)}
-                    options={productOptions}
-                    placeholder="Search product by initial letter or SKU..."
-                    onRefresh={() => queryClient.invalidateQueries({ queryKey: ["items"] })}
-                    required
-                  />
+            {items.map((row, idx) => {
+              const matchingLots = sourceLots.filter((l) => {
+                const pid = typeof l.productId === "object" ? l.productId?._id : l.productId;
+                return String(pid) === String(row.productId) && l.remainingQty > 0;
+              });
+              return (
+                <div key={idx} className="space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 min-w-0">
+                      <SearchableSelect
+                        value={row.productId}
+                        onChange={(val) => updateItemRow(idx, "productId", val)}
+                        options={productOptions}
+                        placeholder="Search product by initial letter or SKU..."
+                        onRefresh={() => queryClient.invalidateQueries({ queryKey: ["items"] })}
+                        required
+                      />
+                    </div>
+
+                    <input
+                      required
+                      type="number"
+                      min="1"
+                      value={row.quantity}
+                      onChange={(e) => updateItemRow(idx, "quantity", e.target.value)}
+                      placeholder="Qty"
+                      className="w-24 rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-400"
+                    />
+
+                    {items.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => removeItemRow(idx)}
+                        className="rounded-xl p-2 text-slate-500 hover:bg-rose-500/20 hover:text-rose-300 transition"
+                      >
+                        ✕
+                      </button>
+                    ) : null}
+                  </div>
+                  {matchingLots.length > 0 && (
+                    <select
+                      value={row.lotId || ""}
+                      onChange={(e) => updateItemRow(idx, "lotId", e.target.value)}
+                      className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-1.5 text-xs text-slate-300"
+                    >
+                      <option value="">Optional: Auto / Non-lot warehouse transfer</option>
+                      {matchingLots.map((l) => (
+                        <option key={l._id} value={l._id}>
+                          Batch {l.lotNumber} ({l.remainingQty} units avail{l.expiryDate ? ` · Exp ${new Date(l.expiryDate).toISOString().slice(0, 10)}` : ""})
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
-
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  value={row.quantity}
-                  onChange={(e) => updateItemRow(idx, "quantity", e.target.value)}
-                  placeholder="Qty"
-                  className="w-24 rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-400"
-                />
-
-                {items.length > 1 ? (
-                  <button
-                    type="button"
-                    onClick={() => removeItemRow(idx)}
-                    className="rounded-xl p-2 text-slate-500 hover:bg-rose-500/20 hover:text-rose-300 transition"
-                  >
-                    ✕
-                  </button>
-                ) : null}
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <div>

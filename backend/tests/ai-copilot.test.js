@@ -36,7 +36,9 @@ describe('AcuStock Phase 1: AI Copilot & AcuBot Core', () => {
 
   before(async () => {
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(TEST_DB);
+      await mongoose.connect(process.env.PHARMACY_LIVE_MONGO_URI || TEST_DB, {
+        dbName: new URL(TEST_DB).pathname.slice(1),
+      });
     }
 
     tenantId = new mongoose.Types.ObjectId();

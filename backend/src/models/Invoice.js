@@ -74,7 +74,50 @@ const invoiceItemSchema = new mongoose.Schema({
   lineTotal: {
     type: Number,
     default: 0
-  }
+  },
+  // Pharmacy / Lot Traceability & Integer Paise Snapshots
+  lotId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'InventoryLot',
+    default: null
+  },
+  batchNumber: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  expiryDate: {
+    type: Date,
+    default: null
+  },
+  dispenseMode: {
+    type: String,
+    enum: ['BOX', 'PACK', 'LOOSE', 'STANDARD'],
+    default: 'STANDARD'
+  },
+  baseUnitsDeducted: {
+    type: Number,
+    min: 0,
+    default: 0
+  },
+  mrpPaise: { type: Number, default: 0 },
+  unitSellingPaise: { type: Number, default: 0 },
+  discountPaise: { type: Number, default: 0 },
+  taxablePaise: { type: Number, default: 0 },
+  cgstPaise: { type: Number, default: 0 },
+  sgstPaise: { type: Number, default: 0 },
+  igstPaise: { type: Number, default: 0 },
+  costPaise: { type: Number, default: 0 },
+  grossProfitPaise: { type: Number, default: 0 },
+  lineTotalPaise: { type: Number, default: 0 },
+  // Atomic cumulative return tracking per line (prevents concurrent over-refunds)
+  returnedBaseUnits: { type: Number, default: 0, min: 0 },
+  refundedPaise: { type: Number, default: 0, min: 0 },
+  refundedTaxablePaise: { type: Number, default: 0, min: 0 },
+  refundedCgstPaise: { type: Number, default: 0, min: 0 },
+  refundedSgstPaise: { type: Number, default: 0, min: 0 },
+  refundedIgstPaise: { type: Number, default: 0, min: 0 },
+  refundedCostPaise: { type: Number, default: 0, min: 0 }
 }, { _id: true });
 
 const invoiceSchema = new mongoose.Schema({
@@ -94,11 +137,60 @@ const invoiceSchema = new mongoose.Schema({
     ref: 'CrmDeal',
     default: null
   },
+  saleChannel: {
+    type: String,
+    enum: ['COUNTER', 'TRADE'],
+    default: 'TRADE',
+    index: true
+  },
+  prescriptionVerification: {
+    verifiedBy: {type: mongoose.Schema.Types.ObjectId, ref:'User'},
+    verifiedAt: Date,
+  },
+  shiftId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'CashShift',
+    default: null,
+    index: true
+  },
+  counterCode: {
+    type: String,
+    trim: true,
+    uppercase: true,
+    default: ''
+  },
+  paymentBreakdown: {
+    type: [{
+      method: {
+        type: String,
+        enum: ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER', 'CREDIT'],
+        required: true
+      },
+      amountPaise: { type: Number, required: true, min: 0 }
+    }],
+    default: []
+  },
+  totalsPaise: {
+    taxablePaise: { type: Number, default: 0 },
+    cgstPaise: { type: Number, default: 0 },
+    sgstPaise: { type: Number, default: 0 },
+    igstPaise: { type: Number, default: 0 },
+    totalTaxPaise: { type: Number, default: 0 },
+    grandTotalPaise: { type: Number, default: 0 },
+    costPaise: { type: Number, default: 0 },
+    grossProfitPaise: { type: Number, default: 0 }
+  },
   companyId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Company',
-    required: true,
+    required: function () { return this.saleChannel !== 'COUNTER'; },
     index: true
+  },
+  customerMeta: {
+    patientName: { type: String, trim: true, default: '' },
+    patientPhone: { type: String, trim: true, default: '' },
+    doctorName: { type: String, trim: true, default: '' },
+    prescriptionRef: { type: String, trim: true, default: '' }
   },
   invoiceDate: {
     type: Date,
@@ -168,6 +260,19 @@ const invoiceSchema = new mongoose.Schema({
     transporterName: { type: String, default: '' },
     vehicleNumber: { type: String, default: '' },
     distanceKm: { type: Number, default: 0 }
+  },
+  eInvoice: {
+    irn: { type: String, default: '' },
+    ackNo: { type: String, default: '' },
+    ackDate: { type: Date, default: null },
+    signedQrCode: { type: String, default: '' },
+    status: {
+      type: String,
+      enum: ['NOT_GENERATED', 'GENERATED', 'SANDBOX', 'CANCELLED'],
+      default: 'NOT_GENERATED',
+    },
+    provider: { type: String, default: '' },
+    cancelledAt: { type: Date, default: null },
   },
   payments: [{
     type: mongoose.Schema.Types.ObjectId,

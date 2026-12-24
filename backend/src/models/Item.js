@@ -85,7 +85,7 @@ const itemSchema = new mongoose.Schema({
   },
   uom: {
     type: String,
-    enum: ['PCS', 'BOX', 'KG', 'MTR', 'LTR', 'SET', 'UNIT'],
+    enum: ['PCS', 'BOX', 'KG', 'MTR', 'LTR', 'SET', 'UNIT', 'STRIP', 'TABLET', 'CAPSULE', 'BOTTLE', 'VIAL', 'TUBE', 'SACHET'],
     default: 'PCS'
   },
   taxRate: {
@@ -205,6 +205,28 @@ const itemSchema = new mongoose.Schema({
   mrp: {
     type: Number
   },
+  // Integer paise pricing & schema-driven vertical extensions
+  mrpPaise: {
+    type: Number,
+    min: 0
+  },
+  sellingPricePaise: {
+    type: Number,
+    min: 0
+  },
+  purchaseCostPaise: {
+    type: Number,
+    min: 0
+  },
+  verticalData: {
+    type: mongoose.Schema.Types.Mixed,
+    default: {}
+  },
+  taxProfiles: [{
+    hsnCode: { type: String, trim: true },
+    taxRatePercent: { type: Number, min: 0, max: 100, required: true },
+    effectiveFrom: { type: Date, default: Date.now }
+  }],
   warranty: {
     type: String,
     trim: true,

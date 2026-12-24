@@ -25,6 +25,7 @@ const userSchema = new mongoose.Schema({
     sparse: true,
     trim: true
   },
+  companyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company', default: null },
   googleId: {
     type: String,
     sparse: true,
@@ -194,6 +195,13 @@ const userSchema = new mongoose.Schema({
     type: Map,
     of: Boolean,
     default: {}
+  },
+  pharmacyCredentials: {
+    isLicensedPharmacist: { type: Boolean, default: false },
+    registrationNumber: { type: String, trim: true, default: '' },
+    licenseValidUntil: { type: Date, default: null },
+    verifiedByAdminAt: { type: Date, default: null },
+    verifiedByAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
   },
   isDeleted: {
     type: Boolean,

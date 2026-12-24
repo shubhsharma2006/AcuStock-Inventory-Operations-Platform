@@ -11,6 +11,7 @@ import {
 } from "@/lib/module-catalog";
 
 interface RolePolicyState {
+  deniedPosActions?: string[];
   moduleAccess: Record<string, AccessLevel>;
   disabledSections: string[];
   maskFinancials: boolean;
@@ -38,6 +39,7 @@ interface SystemUserItem {
 }
 
 interface GovernanceMatrixResponse {
+  posActions: { key: string; label: string; supervisor: boolean; moduleId: string }[];
   success: boolean;
   sections: SectionDefinition[];
   modules: Record<string, { id: string; label: string; sectionId: string }>;
@@ -90,6 +92,7 @@ export function ModuleGovernanceView() {
   const updateRoleMutation = useMutation({
     mutationFn: (payload: {
       role: string;
+      deniedPosActions?: string[];
       moduleAccess?: Record<string, AccessLevel>;
       disabledSections?: string[];
       maskFinancials?: boolean;
@@ -190,6 +193,7 @@ export function ModuleGovernanceView() {
     disableExport: false,
   };
 
+  const restricted = matrixData?.roles?.[selectedRole]?.deniedPosActions || [];
   const users = matrixData?.users || [];
   const selectedUser = users.find((u) => u._id === selectedUserId);
   const selectedUserOverride = matrixData?.userOverrides?.find((uo) => uo.userId === selectedUserId);
@@ -419,6 +423,23 @@ export function ModuleGovernanceView() {
               </label>
             </div>
           </div>
+
+          <fieldset disabled={updateRoleMutation.isPending} className="rounded-xl border border-slate-700 p-4">
+            <legend className="px-2 font-semibold">POS restrictions</legend>
+            <p className="mb-3 text-sm text-slate-400">Check an action to block it for this role. Clearing a restriction still requires full module access.</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {matrixData?.posActions?.map(action => {
+                const locked = action.supervisor && selectedRole === "USER";
+                return <label key={action.key} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={locked || restricted.includes(action.key)} disabled={locked}
+                    onChange={e => updateRoleMutation.mutate({ role: selectedRole,
+                      deniedPosActions: e.target.checked ? [...restricted, action.key] : restricted.filter(key => key !== action.key),
+                      reason: "POS access update for " + action.key })}/>
+                  {action.label}{locked && " (supervisor only)"}
+                </label>;
+              })}
+            </div>
+          </fieldset>
 
           {/* Section & Module Matrix */}
           <div className="space-y-4">

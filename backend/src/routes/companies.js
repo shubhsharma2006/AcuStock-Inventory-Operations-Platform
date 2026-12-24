@@ -1,3 +1,14 @@
+const { branches, scope } = require('../middleware/businessActions');
+const Warehouse = require('../models/Warehouse');
+
+function customerVisibility(req) {
+  const suppliers = {type:{$in:['SUPPLIER','MANUFACTURER']}};
+  if (!req.actions?.['crm.customer.read']) return suppliers;
+  return branches(req).length ? {$and:[{$or:[suppliers,scope(req)]}]} : {};
+}
+
+const { creditChange } = require('../middleware/businessActions');
+const { requireModuleAccess } = require('../middleware/requireModuleAccess');
 const express = require('express');
 const multer = require('multer');
 const csv = require('csv-parser');
@@ -167,18 +178,20 @@ function transformCompanyRow(row, userId, rowIndex) {
 }
 
 // GET /api/companies - Get all companies (Admin, Manager, and User for dropdowns)
-router.get('/', requireAuth, requireRole(['ADMIN', 'MANAGER', 'USER']), async (req, res) => {
+router.get('/', requireAuth, requireModuleAccess('companies'), requireRole(['ADMIN', 'MANAGER', 'USER']), async (req, res) => {
   try {
     const { search = '', industry = '' } = req.query;
     const { page, limit } = normalizePaginationQuery(req.query);
 
-    const cacheKey = `cache:tenant:${req.tenantId}:companies:${search}:${industry}:${page}:${limit}`;
-    const cached = await redisService.get(cacheKey);
+    const customers = req.actions['crm.customer.read'];
+    const cacheKey = `cache:tenant:${req.tenantId}:companies:${branches(req).join(',')}:${customers?'all':'suppliers'}:${search}:${industry}:${page}:${limit}`;
+    const cached = branches(req).length ? null : await redisService.get(cacheKey);
     if (cached) {
       return res.json(cached);
     }
 
     const query = { isActive: true, tenantId: req.tenantId };
+    Object.assign(query, customerVisibility(req));
 
     if (search) {
       const s = escapeRegex(search);
@@ -492,10 +505,11 @@ router.post('/bulk-upload', requireAuth, requireRole(['ADMIN']), requirePermissi
 });
 
 // GET /api/companies/:id - Get single company (Admin, Manager, and User for auto-fill)
-router.get('/:id', requireAuth, validateObjectId, requireRole(['ADMIN', 'MANAGER', 'USER']), async (req, res) => {
+router.get('/:id', requireAuth, requireModuleAccess('companies'), validateObjectId, requireRole(['ADMIN', 'MANAGER', 'USER']), async (req, res) => {
   try {
     const filter = { _id: req.params.id, tenantId: req.tenantId };
 
+    Object.assign(filter, customerVisibility(req));
     const company = await Company.findOne(filter)
       .populate('createdBy', 'name email');
 
@@ -511,7 +525,7 @@ router.get('/:id', requireAuth, validateObjectId, requireRole(['ADMIN', 'MANAGER
 });
 
 // POST /api/companies - Create new company (Admin only)
-router.post('/', requireAuth, requireRole(['ADMIN']), requirePermission('canAddCompany'), async (req, res) => {
+router.post('/', requireAuth, requireModuleAccess('companies', 'FULL_ACCESS'), creditChange, requireRole(['ADMIN']), requirePermission('canAddCompany'), async (req, res) => {
   try {
     let {
       name, legalName, shortName, type, email, phone, address, shippingAddress,
@@ -519,6 +533,9 @@ router.post('/', requireAuth, requireRole(['ADMIN']), requirePermission('canAddC
       creditLimit, currency, notes
     } = req.body;
 
+    if (req.body.warehouseId && (typeof req.body.warehouseId !== 'string' ||
+        !await Warehouse.exists({_id:req.body.warehouseId,tenantId:req.tenantId,isActive:true,...scope(req,'_id'),
+          $and:[{_id:req.body.warehouseId}]}))) return res.sendStatus(403);
     // Gracefully handle string address or partial address
     if (typeof address === 'string') {
       address = {
@@ -584,6 +601,7 @@ router.post('/', requireAuth, requireRole(['ADMIN']), requirePermission('canAddC
       name: name.trim(),
       legalName: legalName ? legalName.trim() : undefined,
       shortName: shortName ? shortName.trim() : undefined,
+      warehouseId: req.body.warehouseId || branches(req)[0],
       type: type || 'SUPPLIER',
       email: email.toLowerCase().trim(),
       phone: phone.trim(),
@@ -654,7 +672,7 @@ router.post('/', requireAuth, requireRole(['ADMIN']), requirePermission('canAddC
 });
 
 // PUT /api/companies/:id - Update company (Admin only)
-router.put('/:id', requireAuth, validateObjectId, requireRole(['ADMIN']), requirePermission('canEditCompany'), async (req, res) => {
+router.put('/:id', requireAuth, requireModuleAccess('companies', 'FULL_ACCESS'), creditChange, validateObjectId, requireRole(['ADMIN']), requirePermission('canEditCompany'), async (req, res) => {
   try {
     const {
       name, legalName, shortName, type, email, phone, address, shippingAddress,

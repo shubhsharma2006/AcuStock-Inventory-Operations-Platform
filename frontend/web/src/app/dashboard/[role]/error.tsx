@@ -1,5 +1,7 @@
 "use client";
 
+import { useErrorReference } from "@/lib/useErrorReference";
+
 export default function DashboardError({
   error,
   reset,
@@ -7,6 +9,7 @@ export default function DashboardError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const reference = useErrorReference(error);
   return (
     <div className="flex min-h-[50vh] items-center justify-center px-4">
       <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-slate-900/50 p-8 text-center">
@@ -17,7 +20,7 @@ export default function DashboardError({
         </div>
         <h2 className="mt-4 text-lg font-semibold text-white">Page Error</h2>
         <p className="mt-2 text-sm text-slate-400">
-          {error.message || "Something went wrong loading this page."}
+          Unable to load this page. {reference && <span>Support reference: {reference}</span>}
         </p>
         <div className="mt-6 flex justify-center gap-3">
           <button

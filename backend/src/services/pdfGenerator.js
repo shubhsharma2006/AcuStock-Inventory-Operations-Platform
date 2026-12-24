@@ -851,6 +851,219 @@ function generatePackingSlipPdf(packageData, salesOrder, tenant, outStream) {
   return doc;
 }
 
+// ═══════════════════════════════════════════════════════════════
+// PUBLIC GENERATOR 7: 80mm Counter POS Thermal Receipt PDF
+// ═══════════════════════════════════════════════════════════════
+function generateCounterReceiptPdf(invoice, tenant, outStream) {
+  // 80mm thermal roll width = 226.77 pt
+  const doc = new PDFDocument({
+    size: [226.77, 740],
+    margin: 12,
+    info: {
+      Title: `Receipt ${invoice.invoiceNumber || ''}`,
+      Author: tenant?.name || 'AcuStock POS',
+    },
+  });
+  if (outStream) doc.pipe(outStream);
+
+  const brand = tenant?.branding || {};
+  const comp = tenant?.complianceProfile || {};
+  const currency = tenant?.settings?.currency || 'INR';
+  const tp = invoice.totalsPaise || {};
+  const fs = invoice.financialSummary || {};
+
+  let y = 12;
+  doc.fontSize(11).fillColor(COLORS.primary).font('Helvetica-Bold')
+    .text(tenant?.name || 'AcuStock Store', 12, y, { width: 202, align: 'center' });
+  y = doc.y + 2;
+
+  doc.fontSize(7.2).fillColor(COLORS.textMuted).font('Helvetica');
+  if (brand.taxId) {
+    doc.text(`GSTIN: ${brand.taxId}`, 12, y, { width: 202, align: 'center' });
+    y = doc.y + 1;
+  }
+  if (comp.drugLicenseNo) {
+    doc.text(`DL No: ${comp.drugLicenseNo}`, 12, y, { width: 202, align: 'center' });
+    y = doc.y + 1;
+  }
+  if (brand.phone) {
+    doc.text(`Ph: ${brand.phone}`, 12, y, { width: 202, align: 'center' });
+    y = doc.y + 2;
+  }
+
+  doc.moveTo(12, y + 2).lineTo(214, y + 2).dash(2, { space: 2 }).strokeColor(COLORS.borderDark).stroke().undash();
+  y += 6;
+
+  doc.fontSize(7.5).fillColor(COLORS.textDark).font('Helvetica-Bold')
+    .text(`Bill #: ${invoice.invoiceNumber}`, 12, y, { width: 125 });
+  doc.font('Helvetica').text(formatDate(invoice.invoiceDate || invoice.createdAt), 135, y, { width: 79, align: 'right' });
+  y = doc.y + 2;
+
+  const cm = invoice.customerMeta || {};
+  if (cm.patientName || cm.doctorName) {
+    doc.fontSize(7).fillColor(COLORS.textMuted)
+      .text([cm.patientName && `Patient: ${cm.patientName}`, cm.doctorName && `Dr: ${cm.doctorName}`].filter(Boolean).join(' | '), 12, y, { width: 202 });
+    y = doc.y + 2;
+  }
+
+  doc.moveTo(12, y + 1).lineTo(214, y + 1).strokeColor(COLORS.border).lineWidth(0.5).stroke();
+  y += 5;
+
+  doc.fontSize(7).font('Helvetica-Bold').fillColor(COLORS.textDark);
+  doc.text('Item / Batch / Exp', 12, y, { width: 118 });
+  doc.text('Qty', 132, y, { width: 28, align: 'center' });
+  doc.text('Amt', 162, y, { width: 52, align: 'right' });
+  y = doc.y + 3;
+
+  doc.font('Helvetica').fontSize(7);
+  for (const it of invoice.items || []) {
+    const lineAmt = it.lineTotalPaise != null ? it.lineTotalPaise / 100 : (it.lineTotal || 0);
+    doc.fillColor(COLORS.textDark).text(it.name || 'Item', 12, y, { width: 118 });
+    const afterNameY = doc.y;
+    doc.text(String(it.baseUnitsDeducted || it.quantity || 1), 132, y, { width: 28, align: 'center' });
+    doc.text(formatCurrency(lineAmt, currency), 162, y, { width: 52, align: 'right' });
+
+    const meta = [it.batchNumber && `B:${it.batchNumber}`, it.expiryDate && `E:${new Date(it.expiryDate).toISOString().slice(2, 7)}`].filter(Boolean).join(' ');
+    if (meta) {
+      doc.fontSize(6.2).fillColor(COLORS.textMuted).text(meta, 12, afterNameY, { width: 148 });
+      doc.fontSize(7);
+      y = doc.y + 3;
+    } else {
+      y = afterNameY + 3;
+    }
+  }
+
+  doc.moveTo(12, y + 1).lineTo(214, y + 1).dash(2, { space: 2 }).strokeColor(COLORS.borderDark).stroke().undash();
+  y += 6;
+
+  const taxable = tp.taxablePaise != null ? tp.taxablePaise / 100 : (fs.taxableAmount || 0);
+  const tax = tp.totalTaxPaise != null ? tp.totalTaxPaise / 100 : (fs.totalTax || 0);
+  const total = tp.grandTotalPaise != null ? tp.grandTotalPaise / 100 : (fs.grandTotal || 0);
+
+  doc.fontSize(7.2).fillColor(COLORS.textMuted);
+  doc.text('Taxable Value', 12, y);
+  doc.text(formatCurrency(taxable, currency), 120, y, { width: 94, align: 'right' });
+  y = doc.y + 2;
+  doc.text('GST (CGST+SGST)', 12, y);
+  doc.text(formatCurrency(tax, currency), 120, y, { width: 94, align: 'right' });
+  y = doc.y + 4;
+
+  doc.fontSize(9.5).font('Helvetica-Bold').fillColor(COLORS.primary);
+  doc.text('GRAND TOTAL', 12, y);
+  doc.text(formatCurrency(total, currency), 110, y, { width: 104, align: 'right' });
+  y = doc.y + 6;
+
+  doc.fontSize(7).font('Helvetica').fillColor(COLORS.textMuted);
+  for (const tender of invoice.paymentBreakdown || []) {
+    doc.text(tender.method, 12, y, { width: 94 });
+    doc.text(formatCurrency(tender.amountPaise / 100, currency), 108, y, { width: 106, align: 'right' });
+    y = doc.y + 2;
+  }
+  const terms = !invoice.paymentBreakdown?.length && invoice.paymentTerms ? `Terms: ${invoice.paymentTerms} | ` : '';
+  doc.text(`${terms}Status: ${invoice.status || 'PAID'}`, 12, y, { width: 202, align: 'center' });
+  y = doc.y + 6;
+  doc.text('Thank you! Get well soon.', 12, y, { width: 202, align: 'center' });
+
+  doc.end();
+  return doc;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PUBLIC GENERATOR 8: A4 B2B Pharma GST Tax Invoice PDF
+// ═══════════════════════════════════════════════════════════════
+function generateTradeGstInvoicePdf(invoice, tenant, outStream) {
+  const doc = createDocument();
+  if (outStream) doc.pipe(outStream);
+
+  const brand = tenant?.branding || {};
+  const comp = tenant?.complianceProfile || {};
+  const currency = tenant?.settings?.currency || 'INR';
+  const tp = invoice.totalsPaise || {};
+  const fs = invoice.financialSummary || {};
+
+  const afterHeaderY = drawHeader(doc, tenant, 'TAX INVOICE (B2B TRADE)', invoice.invoiceNumber);
+
+  const metaItems = [
+    { label: 'Invoice #', value: invoice.invoiceNumber || 'N/A' },
+    { label: 'Invoice Date', value: formatDate(invoice.invoiceDate || invoice.createdAt) },
+    { label: 'Due Date', value: formatDate(invoice.dueDate) },
+    { label: 'Seller DL #', value: comp.wholesaleLicenseNo || comp.drugLicenseNo || 'N/A' },
+  ];
+  const afterMetaY = drawMetaGrid(doc, afterHeaderY, metaItems);
+
+  const ba = invoice.billingAddress || {};
+  const buyerDoc = invoice.companyId && typeof invoice.companyId === 'object' ? invoice.companyId : {};
+  const buyerDl = buyerDoc?.complianceProfile?.drugLicenseNo || 'Verified';
+
+  const partyA = {
+    title: 'Supplier / Consignor',
+    name: tenant?.name || 'AcuStock Wholesale',
+    contact: [brand.taxId && `GSTIN: ${brand.taxId}`, brand.phone].filter(Boolean).join(' • '),
+    address: [brand.address?.street, brand.address?.city, brand.address?.state, brand.address?.zipCode].filter(Boolean).join(', ') || 'Registered Address',
+  };
+  const partyB = {
+    title: 'Buyer / Consignee',
+    name: ba.name || buyerDoc.name || 'Wholesale Buyer',
+    contact: [ba.gstin && `GSTIN: ${ba.gstin}`, `DL: ${buyerDl}`].filter(Boolean).join(' • '),
+    address: [ba.street, ba.city, ba.state, ba.pincode].filter(Boolean).join(', ') || 'Buyer Address',
+  };
+  const afterPartyY = drawPartySection(doc, afterMetaY, partyA, partyB);
+
+  const columns = [
+    { key: 'item', header: 'Medicine / Batch / Exp', width: 205, align: 'left' },
+    { key: 'hsn', header: 'HSN', width: 55, align: 'center' },
+    { key: 'qty', header: 'Qty', width: 50, align: 'center' },
+    { key: 'rate', header: 'Rate', width: 65, align: 'right' },
+    { key: 'tax', header: 'GST %', width: 55, align: 'center' },
+    { key: 'total', header: 'Line Total', width: 85, align: 'right' },
+  ];
+
+  const rows = (invoice.items || []).map((it) => {
+    const exp = it.expiryDate ? new Date(it.expiryDate).toISOString().slice(0, 7) : '--';
+    const desc = `${it.name || 'Medicine'} (${it.batchNumber || 'N/A'} • Exp ${exp})`;
+    const lineTotal = it.lineTotalPaise != null ? it.lineTotalPaise / 100 : (it.lineTotal || 0);
+    return {
+      item: desc,
+      hsn: it.hsnCode || '3004',
+      qty: `${it.quantity} ${it.uom || ''}`.trim(),
+      rate: formatCurrency(it.unitPrice || 0, currency),
+      tax: `${it.taxRatePercent || 0}%`,
+      total: formatCurrency(lineTotal, currency),
+    };
+  });
+
+  const afterTableY = drawTable(doc, afterPartyY, columns, rows);
+
+  const taxable = tp.taxablePaise != null ? tp.taxablePaise / 100 : (fs.taxableAmount || 0);
+  const cgst = tp.cgstPaise != null ? tp.cgstPaise / 100 : (fs.cgst || 0);
+  const sgst = tp.sgstPaise != null ? tp.sgstPaise / 100 : (fs.sgst || 0);
+  const igst = tp.igstPaise != null ? tp.igstPaise / 100 : (fs.igst || 0);
+  const grandTotal = tp.grandTotalPaise != null ? tp.grandTotalPaise / 100 : (fs.grandTotal || 0);
+
+  let sumY = afterTableY + 12;
+  doc.fontSize(9).fillColor(COLORS.textDark).font('Helvetica');
+  doc.text(`Taxable Value: ${formatCurrency(taxable, currency)}`, 340, sumY, { width: 215, align: 'right' });
+  sumY += 14;
+  if (igst > 0) {
+    doc.text(`IGST: ${formatCurrency(igst, currency)}`, 340, sumY, { width: 215, align: 'right' });
+  } else {
+    doc.text(`CGST: ${formatCurrency(cgst, currency)}  |  SGST: ${formatCurrency(sgst, currency)}`, 300, sumY, { width: 255, align: 'right' });
+  }
+  sumY += 18;
+  doc.fontSize(11).font('Helvetica-Bold').fillColor(COLORS.primary)
+    .text(`Grand Total: ${formatCurrency(grandTotal, currency)}`, 300, sumY, { width: 255, align: 'right' });
+
+  drawFooter(
+    doc,
+    sumY + 24,
+    brand.invoiceTerms || 'Goods once sold will be governed by batch/expiry return policy.',
+    'Authorized Signatory'
+  );
+
+  doc.end();
+  return doc;
+}
+
 module.exports = {
   formatCurrency,
   formatDate,
@@ -859,5 +1072,7 @@ module.exports = {
   generateShipmentChallanPdf,
   generateSubscriptionInvoicePdf,
   generateShippingLabelPdf,
-  generatePackingSlipPdf
+  generatePackingSlipPdf,
+  generateCounterReceiptPdf,
+  generateTradeGstInvoicePdf
 };

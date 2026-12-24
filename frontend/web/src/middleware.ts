@@ -5,6 +5,7 @@ const PUBLIC_PATHS = [
   "/register",
   "/forgot-password",
   "/reset-password",
+  "/accept-invite",
   "/onboarding",
   "/tracking",     // Public customer tracking portal
   "/api",          // API proxy routes handle their own auth

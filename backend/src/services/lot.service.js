@@ -1,6 +1,15 @@
 const mongoose = require('mongoose');
 const InventoryLot = require('../models/InventoryLot');
 const Item = require('../models/Item');
+const {
+  normalizePackConfig,
+  getSellablePackState,
+  deductPhysicalPacks,
+  syncLotBuckets,
+  assertLotInvariants,
+  quarantineLotStock,
+  releaseQuarantinedLotStock,
+} = require('./lotBucketService');
 
 const NEAR_EXPIRY_DAYS = 30;
 
@@ -69,10 +78,15 @@ async function allocateLots({
     if (unallocated <= 0) break;
 
     const allocQty = Math.min(lot.remainingQty, unallocated);
-    lot.remainingQty -= allocQty;
-    if (lot.remainingQty === 0) {
-      lot.status = 'DEPLETED';
-    }
+    const config = normalizePackConfig(lot);
+    const currentSellable = getSellablePackState(lot);
+    const { nextState } = deductPhysicalPacks(currentSellable, config, {
+      dispenseMode: 'LOOSE',
+      qty: allocQty,
+    });
+    lot.sellablePackState = nextState;
+    syncLotBuckets(lot);
+    assertLotInvariants(lot);
 
     await lot.save({ session });
 
@@ -107,24 +121,41 @@ async function createLot({ lotData, tenantId, session }) {
     throw new Error('expiryDate is required');
   }
 
-  const existing = await InventoryLot.findOne({
+  const lotNumberUpper = String(lotData.lotNumber).trim().toUpperCase();
+  const existingFilter = {
     tenantId,
-    lotNumber: String(lotData.lotNumber).trim().toUpperCase()
-  }).session(session);
+    lotNumber: lotNumberUpper,
+  };
+  if (lotData.warehouseId) {
+    existingFilter.warehouseId = lotData.warehouseId;
+  } else {
+    existingFilter.$or = [{ warehouseId: null }, { warehouseId: { $exists: false } }];
+  }
+
+  const existing = await InventoryLot.findOne(existingFilter).session(session);
 
   if (existing) {
-    throw new Error(`Lot number "${lotData.lotNumber}" already exists in this organization`);
+    throw new Error(`Lot number "${lotData.lotNumber}" already exists in this warehouse`);
   }
+
+  const initQty = Number(lotData.quantity || lotData.remainingQty || lotData.initialQty);
+  const unitsPerPack = Math.max(1, Math.trunc(Number(lotData.unitsPerPack) || 1));
+  const packsPerBox = Math.max(1, Math.trunc(Number(lotData.packsPerBox) || 1));
 
   const lot = new InventoryLot({
     ...lotData,
     lotNumber: String(lotData.lotNumber).trim().toUpperCase(),
     tenantId,
     initialQty: Number(lotData.quantity || lotData.initialQty),
-    remainingQty: Number(lotData.quantity || lotData.remainingQty || lotData.initialQty),
+    remainingQty: initQty,
+    unitsPerPack,
+    packsPerBox,
+    phase2MigratedAt: new Date(),
     status: 'ACTIVE'
   });
 
+  syncLotBuckets(lot, { initializeFromLegacy: true });
+  assertLotInvariants(lot);
   await lot.save({ session });
   return lot;
 }
@@ -132,12 +163,12 @@ async function createLot({ lotData, tenantId, session }) {
 /**
  * Get lot availability summary for a product
  */
-async function getLotAvailability({ productId, tenantId }) {
+async function getLotAvailability({ productId, tenantId, location = {} }) {
   const now = new Date();
   const nearExpiryDate = new Date(now.getTime() + NEAR_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
 
   const lots = await InventoryLot.find({
-    tenantId,
+    tenantId, ...location,
     productId,
     status: { $in: ['ACTIVE', 'BLOCKED'] },
     remainingQty: { $gt: 0 }
@@ -156,44 +187,48 @@ async function getLotAvailability({ productId, tenantId }) {
 /**
  * Block a lot from being allocated
  */
-async function blockLot({ lotId, reason, userId, tenantId }) {
-  const lot = await InventoryLot.findOne({ _id: lotId, tenantId });
-  if (!lot) {
-    throw new Error('Inventory lot not found');
-  }
-  if (lot.status === 'DEPLETED') {
-    throw new Error('Cannot block a depleted lot');
-  }
-
-  lot.status = 'BLOCKED';
-  lot.blockedReason = reason || 'Administratively blocked';
-  lot.blockedAt = new Date();
-  lot.blockedBy = userId;
-
-  await lot.save();
+async function blockLot({ lotId, reason, userId, tenantId, location = {} }) {
+  const { lot } = await quarantineLotStock({
+    tenantId, location,
+    lotId,
+    reason: reason || 'Administratively blocked',
+    sourceType: 'MANUAL_QUARANTINE',
+    userId,
+    blockWholeLot: true,
+  });
   return lot;
 }
 
 /**
  * Unblock a previously blocked lot
  */
-async function unblockLot({ lotId, userId, tenantId }) {
-  const lot = await InventoryLot.findOne({ _id: lotId, tenantId });
-  if (!lot) {
+async function unblockLot({ lotId, userId, tenantId, location = {} }) {
+  const existing = await InventoryLot.findOne({ _id: lotId, tenantId, ...location });
+  if (!existing) {
     throw new Error('Inventory lot not found');
   }
-  if (lot.status !== 'BLOCKED') {
+  if (existing.status !== 'BLOCKED') {
     throw new Error('Lot is not currently blocked');
   }
 
-  const now = new Date();
-  lot.status = lot.expiryDate <= now ? 'EXPIRED' : 'ACTIVE';
-  lot.blockedReason = undefined;
-  lot.blockedAt = undefined;
-  lot.blockedBy = undefined;
+  if ((existing.quarantinedQty || 0) > 0 && existing.expiryDate > new Date()) {
+    const { lot } = await releaseQuarantinedLotStock({
+      tenantId, location,
+      lotId,
+      reason: 'Lot unblocked',
+      userId,
+    });
+    return lot;
+  }
 
-  await lot.save();
-  return lot;
+  const now = new Date();
+  existing.status = existing.expiryDate <= now ? 'EXPIRED' : 'ACTIVE';
+  existing.blockedReason = undefined;
+  existing.blockedAt = undefined;
+  existing.blockedBy = undefined;
+
+  await existing.save();
+  return existing;
 }
 
 module.exports = {

@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const StockReservation = require('../models/StockReservation');
 const Item = require('../models/Item');
 const StockLedger = require('../models/StockLedger');
+const lotBucketService = require('./lotBucketService');
 const webhookDispatcher = require('./webhookDispatcher.service');
 const logger = require('../utils/logger');
 
@@ -86,6 +87,8 @@ class ReservationService {
     tenantId,
     productId,
     warehouseId = null,
+    lotId = null,
+    packBreakdown = null,
     reservedQty,
     orderId = null,
     orderLineId = null,
@@ -107,34 +110,69 @@ class ReservationService {
       throw err;
     }
 
-    // Check available stock
-    const summary = await this.getProductStockSummary(productId, tenantId, warehouseId);
-    if (summary.availableToPromise < qty) {
-      const err = new Error(
-        `Insufficient unreserved stock: requested ${qty}, available ${summary.availableToPromise} (physical: ${summary.physicalStock}, already reserved: ${summary.reservedStock})`
-      );
-      err.status = 400;
-      err.code = 'INSUFFICIENT_UNRESERVED_STOCK';
-      err.details = summary;
-      throw err;
-    }
-
     const code = `RES-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     const expiresAt = new Date(Date.now() + Math.max(1, parseInt(ttlMinutes, 10)) * 60 * 1000);
+    let reservation;
 
-    const reservation = await StockReservation.create({
-      reservationCode: code,
-      productId: item._id,
-      warehouseId: warehouseId ? new mongoose.Types.ObjectId(warehouseId) : null,
-      orderId: orderId ? new mongoose.Types.ObjectId(orderId) : null,
-      orderLineId: orderLineId ? new mongoose.Types.ObjectId(orderLineId) : null,
-      reservedQty: qty,
-      status: 'ACTIVE',
-      expiresAt,
-      notes,
-      createdBy: user?._id || user?.id || null,
-      tenantId: new mongoose.Types.ObjectId(tenantId)
-    });
+    if (lotId) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const { movedBreakdown, baseUnits } = await lotBucketService.reserveLotStock({
+            tenantId,
+            lotId,
+            qty,
+            packBreakdown,
+            session
+          });
+
+          const [created] = await StockReservation.create([{
+            reservationCode: code,
+            productId: item._id,
+            warehouseId: warehouseId ? new mongoose.Types.ObjectId(warehouseId) : null,
+            lotId: new mongoose.Types.ObjectId(lotId),
+            orderId: orderId ? new mongoose.Types.ObjectId(orderId) : null,
+            orderLineId: orderLineId ? new mongoose.Types.ObjectId(orderLineId) : null,
+            reservedQty: baseUnits,
+            packBreakdown: movedBreakdown,
+            status: 'ACTIVE',
+            expiresAt,
+            notes,
+            createdBy: user?._id || user?.id || null,
+            tenantId: new mongoose.Types.ObjectId(tenantId)
+          }], { session });
+          reservation = created;
+        });
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      // Check available stock from ledger for non-lot reservations
+      const summary = await this.getProductStockSummary(productId, tenantId, warehouseId);
+      if (summary.availableToPromise < qty) {
+        const err = new Error(
+          `Insufficient unreserved stock: requested ${qty}, available ${summary.availableToPromise} (physical: ${summary.physicalStock}, already reserved: ${summary.reservedStock})`
+        );
+        err.status = 400;
+        err.code = 'INSUFFICIENT_UNRESERVED_STOCK';
+        err.details = summary;
+        throw err;
+      }
+
+      reservation = await StockReservation.create({
+        reservationCode: code,
+        productId: item._id,
+        warehouseId: warehouseId ? new mongoose.Types.ObjectId(warehouseId) : null,
+        orderId: orderId ? new mongoose.Types.ObjectId(orderId) : null,
+        orderLineId: orderLineId ? new mongoose.Types.ObjectId(orderLineId) : null,
+        reservedQty: qty,
+        status: 'ACTIVE',
+        expiresAt,
+        notes,
+        createdBy: user?._id || user?.id || null,
+        tenantId: new mongoose.Types.ObjectId(tenantId)
+      });
+    }
 
     // Dispatch webhook event
     webhookDispatcher.dispatchWebhookEvent(tenantId, 'stock.reserved', {
@@ -142,7 +180,7 @@ class ReservationService {
       reservationCode: reservation.reservationCode,
       productId: item._id,
       productName: item.name,
-      quantity: qty,
+      quantity: reservation.reservedQty,
       expiresAt: reservation.expiresAt
     }).catch(err => logger.error('Webhook dispatch error (stock.reserved):', err));
 
@@ -153,27 +191,63 @@ class ReservationService {
    * Release an active reservation early
    */
   async releaseReservation(reservationId, { tenantId, reason = 'Manual release', user = null }) {
-    const reservation = await StockReservation.findOne({
+    const existing = await StockReservation.findOne({
       _id: reservationId,
       tenantId: new mongoose.Types.ObjectId(tenantId)
     });
 
-    if (!reservation) {
+    if (!existing) {
       const err = new Error('Reservation not found');
       err.status = 404;
       throw err;
     }
 
-    if (reservation.status !== 'ACTIVE') {
-      const err = new Error(`Cannot release reservation with status: ${reservation.status}`);
+    if (existing.status !== 'ACTIVE') {
+      const err = new Error(`Cannot release reservation with status: ${existing.status}`);
       err.status = 400;
       throw err;
     }
 
-    reservation.status = 'RELEASED';
-    reservation.releasedAt = new Date();
-    reservation.releasedReason = reason;
-    await reservation.save();
+    let reservation;
+    if (existing.lotId) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const fresh = await StockReservation.findOne({
+            _id: reservationId,
+            tenantId: new mongoose.Types.ObjectId(tenantId),
+            status: 'ACTIVE'
+          }).session(session);
+          if (!fresh) {
+            const err = new Error('Reservation already released or fulfilled');
+            err.status = 409;
+            throw err;
+          }
+
+          await lotBucketService.releaseReservedLotStock({
+            tenantId,
+            lotId: fresh.lotId,
+            qty: fresh.reservedQty,
+            packBreakdown: fresh.packBreakdown,
+            session
+          });
+
+          fresh.status = 'RELEASED';
+          fresh.releasedAt = new Date();
+          fresh.releasedReason = reason;
+          await fresh.save({ session });
+          reservation = fresh;
+        });
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      existing.status = 'RELEASED';
+      existing.releasedAt = new Date();
+      existing.releasedReason = reason;
+      await existing.save();
+      reservation = existing;
+    }
 
     // Dispatch webhook event
     webhookDispatcher.dispatchWebhookEvent(tenantId, 'stock.released', {
@@ -202,6 +276,16 @@ class ReservationService {
       return null;
     }
 
+    if (reservation.lotId && reservation.status === 'ACTIVE') {
+      await lotBucketService.fulfillReservedLotStock({
+        tenantId,
+        lotId: reservation.lotId,
+        qty: reservation.reservedQty,
+        packBreakdown: reservation.packBreakdown,
+        session
+      });
+    }
+
     reservation.status = 'FULFILLED';
     reservation.fulfilledAt = new Date();
     await reservation.save(opts);
@@ -221,15 +305,45 @@ class ReservationService {
       filter.tenantId = new mongoose.Types.ObjectId(tenantId);
     }
 
-    const result = await StockReservation.updateMany(filter, {
-      $set: { status: 'EXPIRED' }
+    const overdueWithLots = await StockReservation.find({
+      ...filter,
+      lotId: { $ne: null }
     });
 
-    if (result.modifiedCount > 0) {
-      logger.info(`Expired ${result.modifiedCount} overdue stock reservations`);
+    let expiredCount = 0;
+    for (const resv of overdueWithLots) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const fresh = await StockReservation.findOne({ _id: resv._id, status: 'ACTIVE' }).session(session);
+          if (!fresh) return;
+          await lotBucketService.releaseReservedLotStock({
+            tenantId: fresh.tenantId,
+            lotId: fresh.lotId,
+            qty: fresh.reservedQty,
+            packBreakdown: fresh.packBreakdown,
+            session
+          });
+          fresh.status = 'EXPIRED';
+          await fresh.save({ session });
+          expiredCount += 1;
+        });
+      } finally {
+        await session.endSession();
+      }
     }
 
-    return { expiredCount: result.modifiedCount };
+    const result = await StockReservation.updateMany(
+      { ...filter, lotId: null },
+      { $set: { status: 'EXPIRED' } }
+    );
+    expiredCount += result.modifiedCount;
+
+    if (expiredCount > 0) {
+      logger.info(`Expired ${expiredCount} overdue stock reservations`);
+    }
+
+    return { expiredCount };
   }
 
   /**

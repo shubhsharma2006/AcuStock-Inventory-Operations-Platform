@@ -1117,4 +1117,106 @@ router.put('/whatsapp', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), asyn
   }
 });
 
+// ============================================================
+// COMMERCIAL TENANT BRANDING & COMPLIANCE PROFILE
+// ============================================================
+
+router.get('/tenant-profile', requireAuth, async (req, res) => {
+  try {
+    const tenant = await Tenant.findById(req.tenantId).lean();
+    if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+    return res.json({
+      success: true,
+      tenant: {
+        id: tenant._id,
+        name: tenant.name,
+        businessProfile: tenant.businessProfile || 'GENERAL_INVENTORY',
+        plan: tenant.plan || 'free',
+        subscriptionStatus: tenant.subscriptionStatus || 'TRIALING',
+        trialEndsAt: tenant.trialEndsAt || tenant.planExpiresAt,
+        branding: tenant.branding || {},
+        complianceProfile: tenant.complianceProfile || {},
+        settings: tenant.settings || {},
+      },
+    });
+  } catch (err) {
+    logger.error('Error fetching tenant profile:', { error: err.message, tenantId: req.tenantId });
+    return res.status(500).json({ message: 'Failed to fetch tenant profile' });
+  }
+});
+
+router.patch('/tenant-profile', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), async (req, res) => {
+  try {
+    const tenant = await Tenant.findById(req.tenantId);
+    if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+    const { name, branding, complianceProfile, settings } = req.body || {};
+    if (name && typeof name === 'string' && name.trim().length >= 2) {
+      tenant.name = name.trim();
+    }
+
+    if (branding && typeof branding === 'object') {
+      tenant.branding = {
+        ...(tenant.branding?.toObject ? tenant.branding.toObject() : tenant.branding || {}),
+        ...(branding.legalName !== undefined ? { legalName: String(branding.legalName).trim() } : {}),
+        ...(branding.taxId !== undefined ? { taxId: String(branding.taxId).trim().toUpperCase() } : {}),
+        ...(branding.supportEmail !== undefined ? { supportEmail: String(branding.supportEmail).trim() } : {}),
+        ...(branding.phone !== undefined ? { phone: String(branding.phone).trim() } : {}),
+        ...(branding.invoiceTerms !== undefined ? { invoiceTerms: String(branding.invoiceTerms).trim() } : {}),
+        ...(branding.address && typeof branding.address === 'object'
+          ? {
+              address: {
+                ...(tenant.branding?.address?.toObject ? tenant.branding.address.toObject() : tenant.branding?.address || {}),
+                ...branding.address,
+              },
+            }
+          : {}),
+      };
+    }
+
+    if (complianceProfile && typeof complianceProfile === 'object') {
+      tenant.complianceProfile = {
+        ...(tenant.complianceProfile?.toObject ? tenant.complianceProfile.toObject() : tenant.complianceProfile || {}),
+        ...(complianceProfile.drugLicenseNo !== undefined ? { drugLicenseNo: String(complianceProfile.drugLicenseNo).trim().toUpperCase() } : {}),
+        ...(complianceProfile.drugLicenseExpiry !== undefined
+          ? { drugLicenseExpiry: complianceProfile.drugLicenseExpiry ? new Date(complianceProfile.drugLicenseExpiry) : null }
+          : {}),
+        ...(complianceProfile.wholesaleLicenseNo !== undefined ? { wholesaleLicenseNo: String(complianceProfile.wholesaleLicenseNo).trim().toUpperCase() } : {}),
+        ...(complianceProfile.pharmacistName !== undefined ? { pharmacistName: String(complianceProfile.pharmacistName).trim() } : {}),
+        ...(complianceProfile.retailLicenseType !== undefined ? { retailLicenseType: String(complianceProfile.retailLicenseType).trim() } : {}),
+      };
+    }
+
+    if (settings && typeof settings === 'object') {
+      if (settings.currency) tenant.settings.currency = String(settings.currency).toUpperCase();
+      if (settings.timezone) tenant.settings.timezone = String(settings.timezone);
+    }
+
+    await tenant.save();
+
+    logBusinessEvent({
+      req,
+      action: 'TENANT_PROFILE_UPDATED',
+      entityType: 'Tenant',
+      entityId: tenant._id,
+      changes: { summary: `Updated commercial branding & compliance for ${tenant.name}` },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      tenant: {
+        id: tenant._id,
+        name: tenant.name,
+        businessProfile: tenant.businessProfile,
+        branding: tenant.branding,
+        complianceProfile: tenant.complianceProfile,
+        settings: tenant.settings,
+      },
+    });
+  } catch (err) {
+    logger.error('Error updating tenant profile:', { error: err.message, tenantId: req.tenantId });
+    return res.status(500).json({ message: 'Failed to update tenant profile' });
+  }
+});
+
 module.exports = router;

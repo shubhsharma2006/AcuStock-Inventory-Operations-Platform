@@ -1,5 +1,6 @@
 "use client";
 
+import { useMyModules } from "@/hooks/use-module-permission";
 import { useState, useEffect } from "react";
 import { apiFetch } from "@/lib/api";
 
@@ -16,6 +17,7 @@ export function Customer360Drawer({
   onClose,
   onUpdate
 }: Customer360DrawerProps) {
+  const { canAct } = useMyModules();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
@@ -37,7 +39,7 @@ export function Customer360Drawer({
     try {
       setLoading(true);
       setError(null);
-      const res = await apiFetch<any>(`/crm/companies/${companyId}/customer-360`);
+      const res = await apiFetch<any>(`/crm/companies/${companyId}/customer-360?purpose=customer_service`);
       if (res?.success && res.customer360) {
         setData(res.customer360);
         setCreditLimitInput(res.customer360.company?.creditLimit || 0);
@@ -143,7 +145,7 @@ export function Customer360Drawer({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setEditingCredit(!editingCredit)}
+                  disabled={!canAct("crm.credit.override")} onClick={() => setEditingCredit(!editingCredit)}
                   className="text-xs text-amber-300 hover:underline cursor-pointer"
                 >
                   {editingCredit ? "Cancel" : "⚙️ Manage Limit"}
@@ -186,7 +188,7 @@ export function Customer360Drawer({
               </div>
 
               {/* Editing Controls */}
-              {editingCredit && (
+              {editingCredit && canAct("crm.credit.override") && (
                 <div className="pt-3 border-t border-white/10 space-y-3 text-xs animate-in fade-in">
                   <div className="grid grid-cols-2 gap-3">
                     <div>

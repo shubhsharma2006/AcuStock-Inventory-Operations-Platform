@@ -20,13 +20,13 @@ const SYSTEM_SECTIONS = [
     id: 'STOCK_CONTROL',
     label: 'Stock Control & Audit',
     description: 'Reorder alerts, adjustments, cycle count audits, soft reservations, and stock ledgers',
-    moduleIds: ['reorder-hub', 'adjustments', 'cycle-counts', 'reconciliation', 'reservations', 'stock-ledger', 'remaining-stock', 'serials', 'warranty'],
+    moduleIds: ['reorder-hub', 'adjustments', 'cycle-counts', 'reconciliation', 'reservations', 'stock-ledger', 'remaining-stock', 'serials', 'warranty', 'schedule-h1-register'],
   },
   {
     id: 'CRM_SALES',
     label: 'CRM & Sales Pipeline',
     description: 'Deals, quotations, sales orders, tax invoices, shipments, and customer returns',
-    moduleIds: ['crm', 'sales-orders', 'invoices', 'shipments', 'fleet-tracking', 'rma'],
+    moduleIds: ['crm', 'counter-billing', 'trade-orders', 'sales-orders', 'invoices', 'shipments', 'fleet-tracking', 'rma'],
   },
   {
     id: 'PROCUREMENT_MFG',
@@ -76,9 +76,12 @@ const MODULE_REGISTRY = {
   'remaining-stock': { id: 'remaining-stock', label: 'Remaining Stock', sectionId: 'STOCK_CONTROL', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'FULL_ACCESS' } },
   serials: { id: 'serials', label: 'Serial Traceability', sectionId: 'STOCK_CONTROL', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'READ_ONLY' } },
   warranty: { id: 'warranty', label: 'Warranty Tracking', sectionId: 'STOCK_CONTROL', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'READ_ONLY' } },
+  'schedule-h1-register': { id: 'schedule-h1-register', label: 'Schedule H1 Register', sectionId: 'STOCK_CONTROL', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'READ_ONLY' } },
 
   // CRM & Sales
   crm: { id: 'crm', label: 'Deals & Pipeline', sectionId: 'CRM_SALES', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'READ_ONLY' } },
+  'counter-billing': { id: 'counter-billing', label: 'Counter Billing', sectionId: 'CRM_SALES', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'FULL_ACCESS' } },
+  'trade-orders': { id: 'trade-orders', label: 'Trade Orders', sectionId: 'CRM_SALES', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'READ_ONLY' } },
   'sales-orders': { id: 'sales-orders', label: 'Sales Orders', sectionId: 'CRM_SALES', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'READ_ONLY' } },
   invoices: { id: 'invoices', label: 'Invoices & AR', sectionId: 'CRM_SALES', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'HIDDEN' } },
   shipments: { id: 'shipments', label: 'Shipments & Logistics', sectionId: 'CRM_SALES', defaultAccess: { ADMIN: 'FULL_ACCESS', MANAGER: 'FULL_ACCESS', USER: 'FULL_ACCESS' } },

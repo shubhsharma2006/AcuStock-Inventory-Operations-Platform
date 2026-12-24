@@ -1,0 +1,50 @@
+groups:
+  - name: acustock
+    rules:
+      - alert: AcuStockCheckoutFailures
+        expr: sum(increase(acustock_http_requests_total{method="POST",route="pharmacy:/counter-bills",status=~"5.."}[5m])) >= 3
+        labels:
+          severity: critical
+        annotations:
+          summary: Three or more checkout failures in five minutes
+      - alert: AcuStockCheckoutLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(acustock_http_request_duration_ms_bucket{method="POST",route="pharmacy:/counter-bills"}[5m]))) > 1500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Checkout p95 exceeds 1.5 seconds
+      - alert: AcuStockMongoUnavailable
+        expr: acustock_mongodb_connection_status == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: API instance disconnected from MongoDB
+      - alert: AcuStockServerErrors
+        expr: sum(increase(acustock_http_requests_total{status=~"5.."}[5m])) >= 10
+        labels:
+          severity: warning
+        annotations:
+          summary: At least ten server failures in five minutes
+      - alert: AcuStockScrapeFailed
+        expr: up{job="acustock"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: API metrics unavailable
+      - alert: AcuStockFailedSalesJobs
+        expr: max(acustock_sales_failed) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Inspect failed sales projections in /ops/jobs
+      - alert: AcuStockSalesWorkerLag
+        expr: max(acustock_sales_overdue_seconds) > 120
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Sales reports are falling behind

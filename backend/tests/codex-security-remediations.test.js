@@ -290,7 +290,7 @@ test('Codex Fix 4.2: PaymentService rejects verifying demo transactions when PAY
     });
 
     await assert.rejects(
-      async () => await PaymentService.verifyClientPayment({ transactionId: 'tx_demo_exploit' }),
+      async () => await PaymentService.verifyClientPayment({ tenantId: 'test-tenant', transactionId: 'tx_demo_exploit' }),
       /DEMO_PAYMENT_PROHIBITED/
     );
   } finally {

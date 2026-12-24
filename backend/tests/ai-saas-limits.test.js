@@ -70,7 +70,9 @@ describe('AcuStock AI SaaS Multi-Tenant Quota & Plan Gating', () => {
 
   before(async () => {
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(TEST_DB);
+      await mongoose.connect(process.env.PHARMACY_LIVE_MONGO_URI || TEST_DB, {
+        dbName: new URL(TEST_DB).pathname.slice(1),
+      });
     }
 
     // Active Free tenant with unused quota

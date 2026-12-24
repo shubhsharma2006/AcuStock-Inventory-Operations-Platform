@@ -4,6 +4,7 @@ const ImportHistory = require('../models/ImportHistory');
 const Item = require('../models/Item');
 const Company = require('../models/Company');
 const WarehouseLocation = require('../models/WarehouseLocation');
+const { rollbackStockInImport } = require('../services/pharmacyImportService');
 const { requireAuth, requireRole, requireTenantId, validateObjectId } = require('../middleware/auth');
 const logger = require('../utils/logger');
 
@@ -92,6 +93,19 @@ router.post('/:id/rollback', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']),
       return res.status(400).json({ success: false, message: 'This import batch has already been rolled back.' });
     }
 
+    if (importRecord.entityType === 'STOCK_IN') {
+      const result = await rollbackStockInImport({
+        tenantId: req.tenantId,
+        importId: importRecord._id,
+        userId: req.userId,
+      });
+      return res.json({
+        success: true,
+        message: `Successfully rolled back stock import ${importRecord.importNumber} (${result.rolledBackCount} lots reversed).`,
+        deletedCount: result.rolledBackCount,
+      });
+    }
+
     const idsToRollback = importRecord.importedRecordIds || [];
     let deletedCount = 0;
 
@@ -136,7 +150,7 @@ router.post('/:id/rollback', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']),
     });
   } catch (error) {
     logger.error('Error rolling back import', { error: error.message });
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 

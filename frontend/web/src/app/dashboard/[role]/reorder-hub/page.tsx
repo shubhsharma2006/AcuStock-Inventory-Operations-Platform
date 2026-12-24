@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { apiFetch } from "@/lib/api";
 import { useSession } from "@/hooks/use-session";
+import { SmartPurchasingPanel } from "@/components/intelligence/SmartPurchasingPanel";
 
 interface ReorderAlert {
   productId: string;
@@ -860,6 +861,8 @@ export default function ReorderHubPage() {
           </div>
         </div>
       )}
+
+      <SmartPurchasingPanel />
     </div>
   );
 }

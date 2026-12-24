@@ -630,6 +630,31 @@ async function verifyEmailConfig() {
   }
 }
 
+async function sendLossPreventionDigestEmail({
+  to,
+  tenantName = 'AcuStock Workspace',
+  potentialLossRupees = 0,
+  recoverableRupees = 0,
+  verifiedSavingsRupees = 0,
+  topActions = [],
+  dashboardUrl = `${process.env.FRONTEND_BASE_URL || 'http://localhost:3000'}/dashboard/admin`,
+}) {
+  const subject = `[AcuStock Intelligence] ₹${recoverableRupees.toLocaleString('en-IN')} Recoverable Today — ${tenantName}`;
+  const rows = (topActions || []).slice(0, 3).map((a) =>
+    `<li><strong>${a.title}</strong> — +₹${Math.round((a.recoverablePaise || 0) / 100).toLocaleString('en-IN')} (${a.severity})</li>`
+  ).join('');
+  const html = `
+    <div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+      <h2 style="margin:0 0 8px;">Daily Business Health Report — ${tenantName}</h2>
+      <p style="color:#475569;margin:0 0 16px;">Potential Losses At Risk: <strong>₹${potentialLossRupees.toLocaleString('en-IN')}</strong> · Potentially Recoverable: <strong style="color:#16a34a;">₹${recoverableRupees.toLocaleString('en-IN')}</strong> · Verified Saved This Month: <strong>₹${verifiedSavingsRupees.toLocaleString('en-IN')}</strong></p>
+      ${rows ? `<ul style="padding-left:18px;color:#0f172a;">${rows}</ul>` : ''}
+      <p style="margin-top:20px;"><a href="${dashboardUrl}" style="background:#f59e0b;color:#0f172a;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:700;">Review &amp; Approve Actions</a></p>
+    </div>
+  `;
+  const text = `Daily Business Health Report (${tenantName}): Potential Loss ₹${potentialLossRupees}, Recoverable ₹${recoverableRupees}, Verified Saved ₹${verifiedSavingsRupees}. Review at ${dashboardUrl}`;
+  return sendMail({ to, subject, html, text });
+}
+
 module.exports = {
   sendPasswordResetEmail,
   sendPasswordResetByAdminEmail,
@@ -638,5 +663,6 @@ module.exports = {
   sendPaymentReceiptEmail,
   sendLowStockAlertEmail,
   sendWarrantyExpiryEmail,
+  sendLossPreventionDigestEmail,
   verifyEmailConfig
 };

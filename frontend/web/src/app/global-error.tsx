@@ -1,5 +1,7 @@
 "use client";
 
+import { useErrorReference } from "@/lib/useErrorReference";
+
 export default function GlobalError({
   error,
   reset,
@@ -7,6 +9,7 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const reference = useErrorReference(error);
   return (
     <html lang="en">
       <body className="bg-slate-950 text-white">
@@ -19,11 +22,11 @@ export default function GlobalError({
             </div>
             <h2 className="mt-4 text-xl font-semibold">Something went wrong</h2>
             <p className="mt-2 text-sm text-slate-400">
-              An unexpected error occurred. Our team has been notified.
+              Unable to load this page. Please try again.
             </p>
-            {error.digest && (
+            {reference && (
               <p className="mt-2 font-mono text-xs text-slate-500">
-                Error ID: {error.digest}
+                Support reference: {reference}
               </p>
             )}
             <button

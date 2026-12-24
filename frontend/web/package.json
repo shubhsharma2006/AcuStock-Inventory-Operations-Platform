@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "verify:enterprise": "./node_modules/.bin/tsc --noEmit && node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@sentry/nextjs": "^10.69.0",

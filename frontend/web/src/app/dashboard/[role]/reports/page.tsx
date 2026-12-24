@@ -3,6 +3,9 @@
 import { useState, useMemo } from "react";
 import { apiFetch, downloadAuthenticatedFile } from "@/lib/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMyModules } from "@/hooks/use-module-permission";
+import { ModuleGuard } from "@/components/ModuleGuard";
+import { PharmacyReportsPanel } from "@/components/pharmacy/PharmacyReportsPanel";
 
 type UserSummary = {
   _id?: string;
@@ -139,9 +142,14 @@ type ExportHistoryItem = {
 
 export default function ReportsHubPage() {
   const queryClient = useQueryClient();
+  const { businessProfile } = useMyModules();
+  const isPharmacy =
+    businessProfile === "PHARMACY_RETAIL" ||
+    businessProfile === "PHARMA_WHOLESALE" ||
+    businessProfile === "PHARMACY_HYBRID";
   const [activeTab, setActiveTab] = useState<
-    "stock-velocity" | "aging-abc" | "export-center" | "scheduled" | "user-activity"
-  >("stock-velocity");
+    "stock-velocity" | "aging-abc" | "export-center" | "scheduled" | "user-activity" | "pharmacy-margins"
+  >(isPharmacy ? "pharmacy-margins" : "stock-velocity");
 
   // Filters & State for Stock Velocity
   const [velocitySearch, setVelocitySearch] = useState("");
@@ -416,6 +424,7 @@ export default function ReportsHubPage() {
   const netBalanceSum = totalInSum - totalOutSum;
 
   return (
+    <ModuleGuard moduleId="reports">
     <div className="space-y-6 animate-fade-in text-slate-100">
       {/* ── TOP HEADER ──────────────────────────────────────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">
@@ -456,6 +465,19 @@ export default function ReportsHubPage() {
 
       {/* ── NAVIGATION TABS ─────────────────────────────────────────────────── */}
       <div className="flex flex-wrap gap-2 border-b border-white/10 pb-4">
+        {isPharmacy && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("pharmacy-margins")}
+            className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
+              activeTab === "pharmacy-margins"
+                ? "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 shadow-lg shadow-amber-500/10"
+                : "border border-white/10 bg-slate-900/40 text-slate-300 hover:text-white hover:bg-white/5"
+            }`}
+          >
+            <span>💊</span> Pharmacy Gross Margin &amp; Till
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveTab("stock-velocity")}
@@ -520,6 +542,7 @@ export default function ReportsHubPage() {
       {/* ════════════════════════════════════════════════════════════════════════ */}
       {/* TAB 1: STOCK VELOCITY & TRENDS                                           */}
       {/* ════════════════════════════════════════════════════════════════════════ */}
+      {activeTab === "pharmacy-margins" && <PharmacyReportsPanel />}
       {activeTab === "stock-velocity" && (
         <div className="space-y-6">
           {/* KPI Cards */}
@@ -1640,5 +1663,6 @@ export default function ReportsHubPage() {
         </div>
       )}
     </div>
+    </ModuleGuard>
   );
 }

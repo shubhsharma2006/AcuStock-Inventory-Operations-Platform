@@ -129,6 +129,10 @@ function LoginForm() {
 
     try {
       const response = await authenticate2fa(tempToken, mfaCode.trim());
+      if (response.forcePasswordReset) {
+        router.push("/reset-password");
+        return;
+      }
       const skipWelcome = typeof window !== "undefined" && localStorage.getItem("acustock_skip_welcome") === "true";
       const targetPath = skipWelcome ? getRoleHome(response.user.role) : getRoleWelcome(response.user.role);
       router.push(targetPath);

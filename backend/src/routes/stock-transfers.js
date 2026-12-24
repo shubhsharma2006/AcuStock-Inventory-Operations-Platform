@@ -1,13 +1,24 @@
+const { scope, branches, requireBranch } = require('../middleware/businessActions');
+const { requireModuleAccess } = require('../middleware/requireModuleAccess');
 const { prepareReceipt } = require('../utils/transferReceipt');
 const express = require('express');
 const mongoose = require('mongoose');
 const StockTransfer = require('../models/StockTransfer');
 const Warehouse = require('../models/Warehouse');
 const StockLedger = require('../models/StockLedger');
+const InventoryLot = require('../models/InventoryLot');
 const Item = require('../models/Item');
 const Counter = require('../models/Counter');
 const { requireAuth, requireRole, requireTenantId, validateObjectId } = require('../middleware/auth');
 const { notifyRoles } = require('../services/notificationHelper');
+const {
+  normalizePackConfig,
+  packStateToBaseUnits,
+  shipLotTransferItem,
+  receiveLotTransferItem,
+  revertLotTransferItem,
+} = require('../services/lotBucketService');
+const { verifyLinkedActionSavings } = require('../services/lossPreventionService');
 
 const router = express.Router();
 router.use(requireTenantId);
@@ -48,7 +59,7 @@ async function executeWithTransaction(fn) {
 }
 
 // GET /api/stock-transfers - List transfers
-router.get('/', requireAuth, async (req, res) => {
+router.get('/', requireAuth, requireModuleAccess('stock-transfers', 'READ_ONLY'), async (req, res) => {
   try {
     const { status, fromWarehouse, toWarehouse, page = 1, limit = 50 } = req.query;
     const filter = {};
@@ -57,13 +68,7 @@ router.get('/', requireAuth, async (req, res) => {
     if (fromWarehouse) filter.fromWarehouse = fromWarehouse;
     if (toWarehouse) filter.toWarehouse = toWarehouse;
 
-    // Branch scoping: Non-admins only see transfers involving their assigned warehouse
-    if (req.user.assignedWarehouseId && !['ADMIN', 'SUPER_ADMIN'].includes(req.user.role)) {
-      filter.$or = [
-        { fromWarehouse: req.user.assignedWarehouseId },
-        { toWarehouse: req.user.assignedWarehouseId }
-      ];
-    }
+    if (branches(req).length) filter.$or = [scope(req,'fromWarehouse'),scope(req,'toWarehouse')];
 
     const skip = (Number(page) - 1) * Number(limit);
     const [transfers, total] = await Promise.all([
@@ -93,10 +98,11 @@ router.get('/', requireAuth, async (req, res) => {
 });
 
 // GET /api/stock-transfers/:id - Single transfer
-router.get('/:id', requireAuth, validateObjectId, async (req, res) => {
+router.get('/:id', requireAuth, requireModuleAccess('stock-transfers', 'READ_ONLY'), validateObjectId, async (req, res) => {
   try {
     const filter = { _id: req.params.id };
     filter.tenantId = req.tenantId;
+    if (branches(req).length) filter.$or = [scope(req,'fromWarehouse'),scope(req,'toWarehouse')];
 
     const transfer = await StockTransfer.findOne(filter)
       .populate('fromWarehouse', 'name code address contactPerson phone')
@@ -121,7 +127,7 @@ router.get('/:id', requireAuth, validateObjectId, async (req, res) => {
 });
 
 // POST /api/stock-transfers - Create transfer request (DRAFT)
-router.post('/', requireAuth, async (req, res) => {
+router.post('/', requireAuth, requireModuleAccess('stock-transfers', 'FULL_ACCESS', 'inventory.transfer.create'), requireBranch('fromWarehouse'), async (req, res) => {
   try {
     const { fromWarehouse, toWarehouse, items, notes } = req.body;
 
@@ -157,15 +163,46 @@ router.post('/', requireAuth, async (req, res) => {
       if (!it.product || !mongoose.Types.ObjectId.isValid(it.product)) {
         return res.status(400).json({ message: `Invalid product ID at index ${i}` });
       }
-      const qty = Number(it.quantity);
+      const lineItem = {
+        product: it.product,
+        quantity: Number(it.quantity),
+        serialNumbers: Array.isArray(it.serialNumbers) ? it.serialNumbers.map(s => String(s).trim().toUpperCase()) : []
+      };
+
+      if (it.lotId) {
+        if (!mongoose.Types.ObjectId.isValid(it.lotId)) {
+          return res.status(400).json({ message: `Invalid lot ID at index ${i}` });
+        }
+        const lot = await InventoryLot.findOne({ _id: it.lotId, tenantId: req.tenantId, productId: it.product });
+        if (!lot) {
+          return res.status(404).json({ message: `Batch lot not found for product at index ${i}` });
+        }
+        if (lot.warehouseId && String(lot.warehouseId) !== String(fromWarehouse)) {
+          return res.status(409).json({ message: `Batch "${lot.lotNumber}" is not in the selected source warehouse` });
+        }
+        lineItem.lotId = lot._id;
+        lineItem.lotNumber = lot.lotNumber;
+        lineItem.expiryDate = lot.expiryDate;
+        if (it.packBreakdown && typeof it.packBreakdown === 'object') {
+          const pb = {
+            sealedBoxes: Math.max(0, Math.trunc(Number(it.packBreakdown.sealedBoxes) || 0)),
+            sealedPacks: Math.max(0, Math.trunc(Number(it.packBreakdown.sealedPacks) || 0)),
+            looseUnits: Math.max(0, Math.trunc(Number(it.packBreakdown.looseUnits) || 0)),
+          };
+          const pbUnits = packStateToBaseUnits(pb, normalizePackConfig(lot));
+          if (pbUnits > 0) {
+            lineItem.packBreakdown = pb;
+            if (!lineItem.quantity || isNaN(lineItem.quantity)) lineItem.quantity = pbUnits;
+          }
+        }
+      }
+
+      const qty = Number(lineItem.quantity);
       if (isNaN(qty) || qty <= 0) {
         return res.status(400).json({ message: `Quantity must be positive at index ${i}` });
       }
-      parsedItems.push({
-        product: it.product,
-        quantity: qty,
-        serialNumbers: Array.isArray(it.serialNumbers) ? it.serialNumbers.map(s => String(s).trim().toUpperCase()) : []
-      });
+      lineItem.quantity = qty;
+      parsedItems.push(lineItem);
     }
 
     // Generate sequence number
@@ -196,22 +233,22 @@ router.post('/', requireAuth, async (req, res) => {
 });
 
 // PUT /api/stock-transfers/:id/approve - Approve transfer
-router.put('/:id/approve', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
+router.put('/:id/approve', requireAuth, requireModuleAccess('stock-transfers', 'FULL_ACCESS', 'inventory.transfer.approve'), requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
   try {
-    const filter = { _id: req.params.id, tenantId: req.tenantId };
+    const filter = { _id: req.params.id, tenantId: req.tenantId, ...scope(req, 'fromWarehouse') };
 
-    const transfer = await StockTransfer.findOne(filter);
+    let transfer = await StockTransfer.findOne(filter);
     if (!transfer) {
       return res.status(404).json({ message: 'Stock transfer not found' });
     }
+    if (String(transfer.requestedBy) === String(req.user._id)) return res.status(403).json({error:'Independent approval required.'});
     if (transfer.status !== 'DRAFT') {
       return res.status(400).json({ message: `Cannot approve transfer in status '${transfer.status}'` });
     }
 
-    transfer.status = 'APPROVED';
-    transfer.approvedBy = req.user._id;
-    transfer.approvedAt = new Date();
-    await transfer.save();
+    transfer = await StockTransfer.findOneAndUpdate({...filter,status:'DRAFT',requestedBy:{$ne:req.user._id}},
+      {$set:{status:'APPROVED',approvedBy:req.user._id,approvedAt:new Date()}},{new:true});
+    if (!transfer) return res.status(409).json({error:'Transfer already reviewed.'});
 
     notifyRoles(['ADMIN', 'MANAGER'], {
       type: 'system',
@@ -233,9 +270,9 @@ router.put('/:id/approve', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MA
 });
 
 // PUT /api/stock-transfers/:id/ship - Mark IN_TRANSIT & create TRANSFER_OUT ledger
-router.put('/:id/ship', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
+router.put('/:id/ship', requireAuth, requireModuleAccess('stock-transfers', 'FULL_ACCESS', 'inventory.transfer.dispatch'), requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
   try {
-    const filter = { _id: req.params.id, tenantId: req.tenantId };
+    const filter = { _id: req.params.id, tenantId: req.tenantId, ...scope(req, 'fromWarehouse') };
 
     const { transporterId, trackingNumber, estimatedArrival } = req.body;
 
@@ -283,8 +320,20 @@ router.put('/:id/ship', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAG
         }
       }
 
-      // Create TRANSFER_OUT ledger records for each item atomically
+      // Create TRANSFER_OUT ledger records (and deduct lot packBreakdown when lotId specified) atomically
       for (const it of trf.items) {
+        let lotAllocations = [];
+        if (it.lotId) {
+          const lotShipped = await shipLotTransferItem({
+            tenantId: trf.tenantId,
+            fromWarehouse: trf.fromWarehouse,
+            item: it,
+            session,
+          });
+          if (lotShipped?.lotAllocation) {
+            lotAllocations = [lotShipped.lotAllocation];
+          }
+        }
         const outLedger = new StockLedger({
           productId: it.product,
           warehouseId: trf.fromWarehouse,
@@ -292,6 +341,7 @@ router.put('/:id/ship', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAG
           type: 'TRANSFER_OUT',
           quantity: it.quantity,
           serialNumbers: it.serialNumbers || [],
+          lotAllocations,
           createdBy: req.user._id,
           role: req.user.role,
           notes: `Transfer out: ${trf.transferNumber}`,
@@ -330,9 +380,9 @@ router.put('/:id/ship', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAG
 });
 
 // PUT /api/stock-transfers/:id/receive - Confirm receipt & create TRANSFER_IN ledger
-router.put('/:id/receive', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER', 'USER']), validateObjectId, async (req, res) => {
+router.put('/:id/receive', requireAuth, requireModuleAccess('stock-transfers', 'FULL_ACCESS', 'inventory.transfer.receive'), requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER', 'USER']), validateObjectId, async (req, res) => {
   try {
-    const filter = { _id: req.params.id, tenantId: req.tenantId };
+    const filter = { _id: req.params.id, tenantId: req.tenantId, ...scope(req, 'toWarehouse') };
     const { receivedItems, receiptNotes } = req.body;
 
     const transfer = await executeWithTransaction(async (session) => {
@@ -368,8 +418,21 @@ router.put('/:id/receive', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MA
         it.discrepancyNotes = lineDiscrepancy;
         it.receivedSerials = recSerials;
 
-        // Create TRANSFER_IN ledger record atomically for received units
+        // Create TRANSFER_IN ledger record (and branch InventoryLot when lotId specified) atomically for received units
         if (recQty > 0) {
+          let lotAllocations = [];
+          if (it.lotId) {
+            const lotReceived = await receiveLotTransferItem({
+              tenantId: trf.tenantId,
+              toWarehouse: trf.toWarehouse,
+              item: it,
+              receivedQty: recQty,
+              session,
+            });
+            if (lotReceived?.lotAllocation) {
+              lotAllocations = [lotReceived.lotAllocation];
+            }
+          }
           const inLedger = new StockLedger({
             productId: it.product,
             warehouseId: trf.toWarehouse,
@@ -377,6 +440,7 @@ router.put('/:id/receive', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MA
             type: 'TRANSFER_IN',
             quantity: recQty,
             serialNumbers: recSerials || [],
+            lotAllocations,
             createdBy: req.user._id,
             role: req.user.role,
             notes: `Transfer in: ${trf.transferNumber}${shortage > 0 ? ` (Shortage: ${shortage})` : ''}`,
@@ -391,6 +455,20 @@ router.put('/:id/receive', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MA
       trf.receivedAt = new Date();
       if (receiptNotes) trf.receiptNotes = String(receiptNotes).trim();
       await trf.save(session ? { session } : {});
+
+      if (mongoose.connection.readyState === 1) {
+        const shippedSum = trf.items.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+        const receivedSum = trf.items.reduce((s, it) => s + (Number(it.receivedQuantity) || 0), 0);
+        const ratio = shippedSum > 0 ? receivedSum / shippedSum : 1;
+        await verifyLinkedActionSavings({
+          tenantId: trf.tenantId,
+          executedEntityType: 'StockTransfer',
+          executedEntityId: trf._id,
+          verifiedRatio: ratio,
+          session,
+        }).catch(() => {});
+      }
+
       return trf;
     });
 
@@ -417,7 +495,7 @@ router.put('/:id/receive', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MA
 });
 
 // Resolve one shortage without changing the original receipt.
-router.post('/:id/shortages', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
+router.post('/:id/shortages', requireAuth, requireModuleAccess('stock-transfers', 'FULL_ACCESS', 'inventory.transfer.approve'), requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
   const { lineId, requestId, outcome, quantity, serials = [], reason } = req.body || {};
   if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(requestId) ||
       !mongoose.isObjectIdOrHexString(lineId) || !['ARRIVED', 'AT_SOURCE', 'LOST'].includes(outcome) ||
@@ -433,6 +511,7 @@ router.post('/:id/shortages', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 
       if (!transfer) reject(404, 'Transfer not found.');
       if (transfer.status !== 'RECEIVED') reject(409, 'Receive the transfer before resolving shortages.');
       const warehouseId = outcome === 'AT_SOURCE' ? transfer.fromWarehouse : transfer.toWarehouse;
+      if (branches(req).length && !branches(req).some(id => String(id) === String(warehouseId))) reject(403, 'Outside assigned warehouse.');
       if (req.user.role === 'MANAGER' && req.user.assignedWarehouseId &&
           String(req.user.assignedWarehouseId) !== String(warehouseId)) reject(403, 'Outside assigned warehouse.');
       const line = transfer.items.id(lineId);
@@ -470,9 +549,9 @@ router.post('/:id/shortages', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 
 });
 
 // PUT /api/stock-transfers/:id/cancel - Cancel transfer (Atomic Transaction)
-router.put('/:id/cancel', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
+router.put('/:id/cancel', requireAuth, requireModuleAccess('stock-transfers', 'FULL_ACCESS', 'inventory.transfer.approve'), requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
   try {
-    const filter = { _id: req.params.id, tenantId: req.tenantId };
+    const filter = { _id: req.params.id, tenantId: req.tenantId, ...scope(req, 'fromWarehouse') };
 
     const transfer = await executeWithTransaction(async (session) => {
       const q = StockTransfer.findOne(filter);
@@ -498,6 +577,22 @@ router.put('/:id/cancel', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MAN
       // If transfer was IN_TRANSIT, reverse the stock back into fromWarehouse atomically!
       if (trf.status === 'IN_TRANSIT') {
         for (const it of trf.items) {
+          let lotAllocations = [];
+          if (it.lotId) {
+            const restoredLot = await revertLotTransferItem({
+              tenantId: trf.tenantId,
+              item: it,
+              session,
+            });
+            if (restoredLot) {
+              lotAllocations = [{
+                lotId: restoredLot._id,
+                lotNumber: restoredLot.lotNumber,
+                quantity: it.quantity,
+                expiryDate: restoredLot.expiryDate,
+              }];
+            }
+          }
           const revertLedger = new StockLedger({
             productId: it.product,
             warehouseId: trf.fromWarehouse,
@@ -505,6 +600,7 @@ router.put('/:id/cancel', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MAN
             type: 'TRANSFER_IN',
             quantity: it.quantity,
             serialNumbers: it.serialNumbers || [],
+            lotAllocations,
             createdBy: req.user._id,
             role: req.user.role,
             notes: `Reversal on transfer cancellation: ${trf.transferNumber}`,

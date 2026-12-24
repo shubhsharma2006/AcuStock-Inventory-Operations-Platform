@@ -3,6 +3,7 @@
 import { DashboardMetrics } from "@/components/dashboard-metrics";
 import { DashboardKpiStrip } from "@/components/dashboard-kpi-strip";
 import { OnboardingWizard } from "@/components/onboarding-wizard";
+import { IntelligenceHealthPanel } from "@/components/intelligence/IntelligenceHealthPanel";
 import { useAdminDashboardData } from "@/hooks/use-dashboard-data";
 import { useRealtimeState } from "@/components/realtime-provider";
 
@@ -50,6 +51,7 @@ export function AdminDashboardView() {
 
   return (
     <div className="space-y-6">
+      <IntelligenceHealthPanel />
       {/* Hero Welcome */}
       <section className="relative overflow-hidden rounded-[1.75rem] border border-white/10 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 lg:p-8">
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_80%_80%_at_50%_-20%,rgba(120,119,198,0.15),transparent)]" />

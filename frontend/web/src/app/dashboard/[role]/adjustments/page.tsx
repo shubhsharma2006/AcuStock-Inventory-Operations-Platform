@@ -1,5 +1,6 @@
 "use client";
 
+import { useMyModules } from "@/hooks/use-module-permission";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
@@ -31,9 +32,10 @@ interface AdjustmentRecord {
 }
 
 export default function AdjustmentsPage() {
+  const { canAct } = useMyModules();
   const queryClient = useQueryClient();
   const { user } = useSession();
-  const isAdmin = user?.role === "ADMIN" || user?.role === "SUPER_ADMIN";
+  const isAdmin = canAct("inventory.adjustment.approve") && (user?.role === "ADMIN" || user?.role === "SUPER_ADMIN");
   const [filterStatus, setFilterStatus] = useState<string>("ALL");
 
   const { data, isLoading } = useQuery<{ success: boolean; data: AdjustmentRecord[] }>({

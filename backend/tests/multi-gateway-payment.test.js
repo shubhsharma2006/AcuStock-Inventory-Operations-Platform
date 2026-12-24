@@ -27,7 +27,7 @@ test('PlanCatalog: provides authoritative pricing in minor units for INR and USD
   assert.equal(usdPrice.currency, 'USD');
 
   const plans = getAllPlans();
-  assert.equal(plans.length, 3, 'Should have Free, Starter, Professional');
+  assert.deepEqual(plans.map(plan => plan.id).sort(), ['enterprise', 'free', 'professional', 'starter']);
 });
 
 test('GatewayResolver: resolves Demo gateway when PAYMENT_MODE=demo', () => {

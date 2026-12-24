@@ -1,3 +1,4 @@
+const { workspaceUser } = require('../utils/workspace');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Tenant = require('../models/Tenant');
@@ -41,12 +42,12 @@ async function authenticateSocketConnection(socket) {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    if (decoded.mfaPending === true || decoded.purpose === 'MFA_AUTHENTICATION') {
+    if (decoded.type === 'refresh' || decoded.mfaPending === true || decoded.purpose === 'MFA_AUTHENTICATION') {
       return null;
     }
-    const user = await User.findById(decoded._id).select('_id role isSuperAdmin isActive tokenVersion tenantId');
+    let user = await User.findById(decoded._id).select('_id role isSuperAdmin isActive tokenVersion tenantId forcePasswordReset');
 
-    if (!user || !user.isActive || (user.role === 'SUPER_ADMIN' && user.isSuperAdmin !== true)) {
+    if (!user || user.forcePasswordReset || !user.isActive || (user.role === 'SUPER_ADMIN' && user.isSuperAdmin !== true)) {
       return null;
     }
 
@@ -54,7 +55,8 @@ async function authenticateSocketConnection(socket) {
       return null;
     }
 
-    if (!user.tenantId || (decoded.tenantId && String(decoded.tenantId) !== String(user.tenantId))) {
+    user = await workspaceUser(user, decoded.tenantId);
+    if (!user?.tenantId) {
       return null;
     }
 

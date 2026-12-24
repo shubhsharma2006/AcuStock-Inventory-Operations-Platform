@@ -2,6 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
+import {
+  OFFLINE_BILLS_EVENT,
+  listOfflineBills,
+  syncOfflineBillsWith,
+  updateOfflineBill,
+  type QueuedOfflineBill,
+} from "@/lib/pos-offline-store";
 
 type QueuedScan = {
   id: string;
@@ -25,39 +32,52 @@ export function OfflineScannerCache() {
       return [];
     }
   });
+  const [offlineBills, setOfflineBills] = useState<QueuedOfflineBill[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
 
+  async function refreshOfflineBills() {
+    setOfflineBills(await listOfflineBills());
+  }
+
   useEffect(() => {
+    void refreshOfflineBills();
     function handleOnline() {
       setIsOnline(true);
-      autoSyncQueue();
+      void autoSyncQueue();
     }
 
     function handleOffline() {
       setIsOnline(false);
     }
 
+    function handleBillsChanged() {
+      void refreshOfflineBills();
+    }
+
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    window.addEventListener(OFFLINE_BILLS_EVENT, handleBillsChanged);
 
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      window.removeEventListener(OFFLINE_BILLS_EVENT, handleBillsChanged);
     };
   }, []);
 
   async function autoSyncQueue() {
     const saved = localStorage.getItem("acustock-offline-queue");
-    if (!saved) return;
-
     let items: QueuedScan[] = [];
-    try {
-      items = JSON.parse(saved);
-    } catch {
-      return;
+    if (saved) {
+      try {
+        items = JSON.parse(saved);
+      } catch {
+        items = [];
+      }
     }
 
-    if (!items.length) return;
+    const pendingBills = await listOfflineBills();
+    if (!items.length && !pendingBills.length) return;
 
     setIsSyncing(true);
     const remaining: QueuedScan[] = [];
@@ -79,10 +99,28 @@ export function OfflineScannerCache() {
 
     setQueue(remaining);
     localStorage.setItem("acustock-offline-queue", JSON.stringify(remaining));
+
+    const queuedBills = await listOfflineBills();
+    if (queuedBills.length) {
+      await syncOfflineBillsWith(
+        queuedBills,
+        (bill) =>
+          apiFetch<{ invoice?: { invoiceNumber?: string } }>("/pharmacy/counter-bills", {
+            method: "POST",
+            headers: { "Idempotency-Key": bill.idempotencyKey },
+            body: JSON.stringify(bill.payload),
+          }),
+        updateOfflineBill
+      );
+      await refreshOfflineBills();
+    }
     setIsSyncing(false);
   }
 
-  if (isOnline && queue.length === 0) return null;
+  const pendingTotal = queue.length + offlineBills.length;
+  const conflictCount = offlineBills.filter((b) => b.status === "CONFLICT").length;
+
+  if (isOnline && pendingTotal === 0) return null;
 
   return (
     <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-2xl border border-white/10 bg-slate-900/90 p-4 shadow-2xl backdrop-blur-xl">
@@ -97,11 +135,16 @@ export function OfflineScannerCache() {
         </span>
       </div>
 
-      {queue.length > 0 && (
+      {pendingTotal > 0 && (
         <div className="flex items-center gap-2">
           <span className="rounded-full bg-amber-400/20 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-200">
-            {queue.length} Queued
+            {pendingTotal} Queued
           </span>
+          {conflictCount > 0 && (
+            <span className="rounded-full bg-rose-500/25 px-2 py-0.5 font-mono text-xs font-bold text-rose-200">
+              {conflictCount} Needs Review
+            </span>
+          )}
 
           <button
             type="button"

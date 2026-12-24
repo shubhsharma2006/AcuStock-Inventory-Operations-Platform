@@ -22,7 +22,60 @@ const logger = require('../utils/logger');
 const router = express.Router();
 router.use(requireTenantId);
 router.use(requireAuth);
-router.use(requireModuleAccess('crm', 'FULL_ACCESS'));
+const { requireActions, branches, scope } = require('../middleware/businessActions');
+router.use(requireModuleAccess('crm', 'FULL_ACCESS', 'crm.customer.read'));
+router.use((req,res,next) => { res.set('Cache-Control','no-store'); next(); });
+
+const { ExportJob, customerRows } = require('../services/customerExport');
+
+router.post('/customers/export', requireActions('crm.customer.export'), async (req,res,next) => {
+  try {
+    const job = await ExportJob.create({tenantId:req.tenantId, userId:req.userId});
+    res.status(202).json({jobId:job.id});
+  } catch (err) { next(err); }
+});
+
+router.get('/customers/export', requireActions('crm.customer.export'), async (req,res,next) => {
+  try {
+    let ids;
+    if (req.query.jobId !== undefined) {
+      if (!mongoose.isObjectIdOrHexString(req.query.jobId)) return res.sendStatus(400);
+      const job = await ExportJob.findOne({_id:req.query.jobId,tenantId:req.tenantId,userId:req.userId});
+      if (!job) return res.sendStatus(404);
+      if (job.state !== 'done') return res.status(job.state === 'pending' ? 202 : 409).json({state:job.state});
+      ids = job.ids;
+    }
+    const customers = await customerRows(req.tenantId,req.user,ids);
+    if (customers.length > 5000) return res.status(413).json({error:'Export exceeds 5,000 records.'});
+    await logBusinessEvent({req,action:'CRM_CUSTOMER_EXPORT',entityType:'Company',details:{count:customers.length}});
+    res.json({customers});
+  } catch (err) { next(err); }
+});
+
+router.put('/companies/:id/history-consent', requireActions('crm.customer.consent'), async (req,res,next) => {
+  try {
+    const {granted,purpose} = req.body || {};
+    if (typeof granted !== 'boolean' || purpose !== 'customer_service') return res.sendStatus(400);
+    const company = await Company.findOneAndUpdate({_id:req.params.id,tenantId:req.tenantId,type:'CUSTOMER',...scope(req)},
+      {$set:{historyConsent:{granted,purpose,recordedAt:new Date(),recordedBy:req.userId}}});
+    if (!company) return res.sendStatus(404);
+    await logBusinessEvent({req,action:'CRM_CONSENT_UPDATED',entityType:'Company',entityId:company._id,changes:{after:{granted,purpose}}});
+    res.sendStatus(204);
+  } catch (error) { next(error); }
+});
+
+router.post('/deals/:id/approve-quote', requireActions('crm.quotation.approve'), async (req,res,next) => {
+  try {
+    const {quoteNumber} = req.body || {};
+    if (typeof quoteNumber !== 'string' || !quoteNumber.trim()) return res.sendStatus(400);
+    const deal = await CrmDeal.findOneAndUpdate({_id:req.params.id,tenantId:req.tenantId,...scope(req),
+      quoteNumber,quoteExpiresAt:{$gt:new Date()},quoteApprovedAt:null,salesOrderId:null},
+      {$set:{quoteApprovedBy:req.userId,quoteApprovedAt:new Date()}},{new:true});
+    if (!deal) return res.status(409).json({error:'Refresh the quotation before approval.'});
+    await logBusinessEvent({req,action:'CRM_QUOTE_APPROVED',entityType:'CrmDeal',entityId:deal._id,changes:{after:{quoteNumber}}});
+    res.json({deal});
+  } catch (error) { next(error); }
+});
 
 /**
  * Helper: Computes line totals and total deal value
@@ -125,11 +178,11 @@ function calculateGstFinancials(items, buyerState = '', tenantState = 'Maharasht
 // ── GET /api/crm/kanban — Deals grouped by Stage with metrics ──
 router.get('/kanban', async (req, res) => {
   try {
-    const deals = await CrmDeal.find({ tenantId: req.tenantId })
-      .populate('companyId', 'name email phone address')
-      .populate('assignedTo', 'name email')
-      .populate('items.productId', 'name sku uom salesPrice')
-      .populate('salesOrderId', 'soNumber status fulfillmentStatus')
+    const deals = await CrmDeal.find({ ...scope(req), tenantId: req.tenantId })
+      .populate({path:'companyId',match:{tenantId:req.tenantId,...scope(req)},select:'name email phone address'})
+      .populate({path:'assignedTo',match:{tenantId:req.tenantId},select:'name email'})
+      .populate({path:'items.productId',match:{tenantId:req.tenantId},select:'name sku uom salesPrice'})
+      .populate({path:'salesOrderId',match:{tenantId:req.tenantId},select:'soNumber status fulfillmentStatus'})
       .sort({ createdAt: -1 });
 
     const stages = ['LEAD', 'QUALIFIED', 'PROPOSAL', 'NEGOTIATION', 'WON', 'LOST'];
@@ -193,7 +246,7 @@ router.get('/deals', async (req, res) => {
     const limit = Math.min(100, parseInt(req.query.limit) || 20);
     const skip = (page - 1) * limit;
 
-    const filter = { tenantId: req.tenantId };
+    const filter = { tenantId: req.tenantId, ...scope(req) };
     if (req.query.stage) filter.stage = req.query.stage;
     if (req.query.companyId) filter.companyId = req.query.companyId;
 
@@ -209,10 +262,10 @@ router.get('/deals', async (req, res) => {
 
     const [deals, total] = await Promise.all([
       CrmDeal.find(filter)
-        .populate('companyId', 'name email phone address')
-        .populate('assignedTo', 'name email')
-        .populate('items.productId', 'name sku uom salesPrice')
-        .populate('salesOrderId', 'soNumber status fulfillmentStatus')
+        .populate({path:'companyId',match:{tenantId:req.tenantId,...scope(req)},select:'name email phone address'})
+        .populate({path:'assignedTo',match:{tenantId:req.tenantId},select:'name email'})
+        .populate({path:'items.productId',match:{tenantId:req.tenantId},select:'name sku uom salesPrice'})
+        .populate({path:'salesOrderId',match:{tenantId:req.tenantId},select:'soNumber status fulfillmentStatus'})
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit),
@@ -271,6 +324,8 @@ router.post('/deals', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Contact name is required' });
     }
 
+    const customer = companyId && await Company.findOne({_id:companyId,tenantId:req.tenantId,...scope(req)});
+    if (companyId && !customer) return res.sendStatus(404);
     // Sequence generator
     const year = new Date().getFullYear();
     const dealNumber = await Counter.getNextSequence(req.tenantId, 'CRM_DEAL', `DEAL-${year}`, 4);
@@ -281,6 +336,7 @@ router.post('/deals', async (req, res) => {
     const deal = new CrmDeal({
       dealNumber,
       title: title.trim(),
+      warehouseId: customer?.warehouseId || branches(req)[0],
       companyId: companyId || null,
       contact: {
         name: contact.name.trim(),
@@ -327,12 +383,12 @@ router.post('/deals', async (req, res) => {
 // ── GET /api/crm/deals/:id — Fetch single deal detail ──────────
 router.get('/deals/:id', async (req, res) => {
   try {
-    const deal = await CrmDeal.findOne({ _id: req.params.id, tenantId: req.tenantId })
-      .populate('companyId')
-      .populate('assignedTo', 'name email')
-      .populate('items.productId', 'name sku uom salesPrice purchasePrice')
-      .populate('salesOrderId')
-      .populate('softReservationId');
+    const deal = await CrmDeal.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId })
+      .populate({path:'companyId',match:{tenantId:req.tenantId,...scope(req)}})
+      .populate({path:'assignedTo',match:{tenantId:req.tenantId},select:'name email'})
+      .populate({path:'items.productId',match:{tenantId:req.tenantId},select:'name sku uom salesPrice purchasePrice'})
+      .populate({path:'salesOrderId',match:{tenantId:req.tenantId}})
+      .populate({path:'softReservationId',match:{tenantId:req.tenantId}});
 
     if (!deal) {
       return res.status(404).json({ success: false, error: 'Deal not found' });
@@ -348,7 +404,7 @@ router.get('/deals/:id', async (req, res) => {
 // ── PATCH /api/crm/deals/:id — Update deal stage / fields ─────
 router.patch('/deals/:id', async (req, res) => {
   try {
-    const deal = await CrmDeal.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    const deal = await CrmDeal.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId });
     if (!deal) {
       return res.status(404).json({ success: false, error: 'Deal not found' });
     }
@@ -361,6 +417,9 @@ router.patch('/deals/:id', async (req, res) => {
     if (probability !== undefined) deal.probability = Math.min(100, Math.max(0, Number(probability)));
     if (expectedCloseDate !== undefined) deal.expectedCloseDate = expectedCloseDate ? new Date(expectedCloseDate) : null;
     if (lostReason !== undefined) deal.lostReason = lostReason;
+    if (items !== undefined && deal.quoteNumber) {
+      return res.status(409).json({error:'Create a new deal to change quoted items.'});
+    }
     if (assignedTo !== undefined) deal.assignedTo = assignedTo || null;
 
     if (items) {
@@ -403,8 +462,8 @@ router.patch('/deals/:id', async (req, res) => {
 // ── POST /api/crm/deals/:id/reserve-stock — 7-day Soft Hold ────
 router.post('/deals/:id/reserve-stock', async (req, res) => {
   try {
-    const deal = await CrmDeal.findOne({ _id: req.params.id, tenantId: req.tenantId })
-      .populate('items.productId');
+    const deal = await CrmDeal.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId })
+      .populate({path:'items.productId',match:{tenantId:req.tenantId}});
 
     if (!deal) {
       return res.status(404).json({ success: false, error: 'Deal not found' });
@@ -471,7 +530,7 @@ router.post('/deals/:id/reserve-stock', async (req, res) => {
 // ── POST /api/crm/deals/:id/release-stock — Release Soft Hold ──
 router.post('/deals/:id/release-stock', async (req, res) => {
   try {
-    const deal = await CrmDeal.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    const deal = await CrmDeal.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId });
     if (!deal) return res.status(404).json({ success: false, error: 'Deal not found' });
 
     if (deal.softReservationId) {
@@ -497,16 +556,19 @@ router.post('/deals/:id/release-stock', async (req, res) => {
 });
 
 // ── POST /api/crm/deals/:id/convert-to-so — 1-Click Convert to Sales Order ─
-router.post('/deals/:id/convert-to-so', async (req, res) => {
+router.post('/deals/:id/convert-to-so', requireActions('crm.order.convert'), async (req, res) => {
   try {
-    const deal = await CrmDeal.findOne({ _id: req.params.id, tenantId: req.tenantId })
-      .populate('companyId')
-      .populate('items.productId');
+    const deal = await CrmDeal.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId })
+      .populate({path:'companyId',match:{tenantId:req.tenantId,...scope(req)}})
+      .populate({path:'items.productId',match:{tenantId:req.tenantId}});
 
     if (!deal) {
       return res.status(404).json({ success: false, error: 'Deal not found' });
     }
 
+    if (deal.quoteNumber && (!deal.quoteApprovedAt || !(deal.quoteExpiresAt > new Date()))) {
+      return res.status(409).json({error:'Approve a current quotation before conversion.'});
+    }
     if (deal.salesOrderId) {
       return res.status(400).json({ success: false, error: 'This deal has already been converted to a Sales Order' });
     }
@@ -523,7 +585,7 @@ router.post('/deals/:id/convert-to-so', async (req, res) => {
     let targetCompany = null;
 
     if (deal.companyId) {
-      targetCompany = await Company.findOne({ _id: deal.companyId._id || deal.companyId, tenantId: req.tenantId });
+      targetCompany = await Company.findOne({ ...scope(req), _id: deal.companyId._id || deal.companyId, tenantId: req.tenantId });
       if (targetCompany) {
         buyerName = targetCompany.name || buyerName;
         buyerEmail = targetCompany.email || buyerEmail;
@@ -541,6 +603,10 @@ router.post('/deals/:id/convert-to-so', async (req, res) => {
         const isExceeded = creditLimit > 0 && projectedBalance > creditLimit;
         const isBlocked = targetCompany.isCreditBlocked || isExceeded;
 
+        if (isBlocked && req.body.allowCreditOverride === true &&
+            (!req.actions['crm.credit.override'] || !req.body.overrideReason?.trim?.())) {
+          return res.status(403).json({error:'Authorized credit approval and a reason are required.'});
+        }
         if (isBlocked && req.body.allowCreditOverride !== true) {
           return res.status(403).json({
             success: false,
@@ -582,6 +648,7 @@ router.post('/deals/:id/convert-to-so', async (req, res) => {
     const soNumber = await Counter.getNextSequence(req.tenantId, 'SALES_ORDER', `SO-${year}`, 6);
 
     const salesOrder = new SalesOrder({
+      warehouseId: deal.warehouseId,
       soNumber,
       buyer: {
         name: buyerName,
@@ -655,11 +722,11 @@ router.post('/deals/:id/convert-to-so', async (req, res) => {
 });
 
 // ── POST /api/crm/deals/:id/generate-quote — Formal Quotation Engine ──
-router.post('/deals/:id/generate-quote', async (req, res) => {
+router.post('/deals/:id/generate-quote', requireActions('crm.quotation.create'), async (req, res) => {
   try {
-    const deal = await CrmDeal.findOne({ _id: req.params.id, tenantId: req.tenantId })
-      .populate('companyId')
-      .populate('items.productId');
+    const deal = await CrmDeal.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId })
+      .populate({path:'companyId',match:{tenantId:req.tenantId,...scope(req)}})
+      .populate({path:'items.productId',match:{tenantId:req.tenantId}});
 
     if (!deal) return res.status(404).json({ success: false, error: 'Deal not found' });
     if (!deal.items || deal.items.length === 0) {
@@ -681,6 +748,8 @@ router.post('/deals/:id/generate-quote', async (req, res) => {
     const quoteNumber = await Counter.getNextSequence(req.tenantId, 'QUOTATION', `QT-${year}`, 4);
     const expiresAt = new Date(Date.now() + validityDays * 24 * 60 * 60 * 1000);
 
+    deal.quoteApprovedAt = undefined;
+    deal.quoteApprovedBy = undefined;
     deal.quoteNumber = quoteNumber;
     deal.quotationNumber = quoteNumber;
     deal.quoteValidityDays = validityDays;
@@ -740,12 +809,12 @@ router.post('/deals/:id/generate-quote', async (req, res) => {
 });
 
 // ── GET /api/crm/deals/:id/quote-preview — Complete Quotation Sheet Payload ─
-router.get('/deals/:id/quote-preview', async (req, res) => {
+router.get('/deals/:id/quote-preview', requireActions('crm.quotation.read'), async (req, res) => {
   try {
-    const deal = await CrmDeal.findOne({ _id: req.params.id, tenantId: req.tenantId })
-      .populate('companyId')
-      .populate('items.productId')
-      .populate('assignedTo', 'name email phone');
+    const deal = await CrmDeal.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId })
+      .populate({path:'companyId',match:{tenantId:req.tenantId,...scope(req)}})
+      .populate({path:'items.productId',match:{tenantId:req.tenantId}})
+      .populate({path:'assignedTo',match:{tenantId:req.tenantId},select:'name email phone'});
 
     if (!deal) return res.status(404).json({ success: false, error: 'Deal not found' });
 
@@ -811,12 +880,16 @@ router.get('/deals/:id/quote-preview', async (req, res) => {
 // ── GET /api/crm/companies/:id/customer-360 — Unified Customer Intelligence ─
 router.get('/companies/:id/customer-360', async (req, res) => {
   try {
-    const company = await Company.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    const company = await Company.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId });
     if (!company) return res.status(404).json({ success: false, error: 'Company not found' });
 
+    if (company.type === 'CUSTOMER' && (req.query.purpose !== 'customer_service' ||
+        !company.historyConsent?.granted || company.historyConsent.purpose !== req.query.purpose)) {
+      return res.status(403).json({error:'Customer service history requires active consent.'});
+    }
     // Fetch related deals
-    const deals = await CrmDeal.find({ companyId: company._id, tenantId: req.tenantId })
-      .populate('salesOrderId', 'soNumber status totalValue')
+    const deals = await CrmDeal.find({ ...scope(req), companyId: company._id, tenantId: req.tenantId })
+      .populate({path:'salesOrderId',match:{tenantId:req.tenantId},select:'soNumber status totalValue'})
       .sort({ createdAt: -1 });
 
     // Calculate metrics
@@ -835,12 +908,13 @@ router.get('/companies/:id/customer-360', async (req, res) => {
 
     // Associated sales orders
     const salesOrders = await SalesOrder.find({
+      ...scope(req),
       $or: [
-        { 'buyer.email': company.email },
+        { companyId: company._id },
         { _id: { $in: deals.map(d => d.salesOrderId).filter(Boolean) } }
       ],
       tenantId: req.tenantId
-    }).sort({ createdAt: -1 }).limit(20);
+    }).select('soNumber status totalValue createdAt').sort({ createdAt: -1 }).limit(20);
 
     const creditLimit = Number(company.creditLimit) || 0;
     const outstandingBalance = Number(company.outstandingBalance) || 0;
@@ -927,12 +1001,15 @@ router.get('/companies/:id/customer-360', async (req, res) => {
 });
 
 // ── POST /api/crm/companies/:id/credit-override — Admin/Manager Credit Override ─
-router.post('/companies/:id/credit-override', async (req, res) => {
+router.post('/companies/:id/credit-override', requireActions('crm.credit.override'), async (req, res) => {
   try {
-    const company = await Company.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    const company = await Company.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId });
     if (!company) return res.status(404).json({ success: false, error: 'Company not found' });
 
     const { isCreditBlocked, creditLimit, reason } = req.body;
+    if (!reason?.trim?.() || (creditLimit !== undefined && (!Number.isFinite(creditLimit) || creditLimit < 0))) {
+      return res.status(400).json({error:'Enter a valid limit and approval reason.'});
+    }
     if (typeof isCreditBlocked === 'boolean') {
       company.isCreditBlocked = isCreditBlocked;
     }
@@ -950,6 +1027,84 @@ router.post('/companies/:id/credit-override', async (req, res) => {
     logger.error('Credit override error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+const { runCrmAutomationSweep, findDuePatientRefills, findOverdueDunningAccounts } = require('../services/crmAutomationService');
+const Invoice = require('../models/Invoice');
+
+router.get('/automation/refills', async (req, res, next) => {
+  try {
+    const fortyDaysAgo = new Date(Date.now() - 40 * 86400000);
+    const invoices = await Invoice.find({ tenantId: req.tenantId, ...scope(req), invoiceDate: { $gte: fortyDaysAgo } })
+      .select('invoiceNumber invoiceDate status customerMeta billingAddress items')
+      .read('secondaryPreferred')
+      .lean();
+    const refills = findDuePatientRefills({ invoices });
+    res.json({ success: true, count: refills.length, refills });
+  } catch (err) { next(err); }
+});
+
+router.get('/automation/dunning', async (req, res, next) => {
+  try {
+    const invoices = await Invoice.find({ tenantId: req.tenantId, ...scope(req), status: { $in: ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE'] } })
+      .populate('companyId', 'name phone')
+      .select('invoiceNumber dueDate status companyId billingAddress financialSummary')
+      .read('secondaryPreferred')
+      .lean();
+    const dunning = findOverdueDunningAccounts({ invoices });
+    res.json({ success: true, count: dunning.length, dunning });
+  } catch (err) { next(err); }
+});
+
+router.post('/automation/run', requireActions('crm.quotation.approve'), async (req, res, next) => {
+  try {
+    const summary = await runCrmAutomationSweep({ tenantId: req.tenantId, branchFilter: scope(req) });
+    res.json({ success: true, ...summary });
+  } catch (err) { next(err); }
+});
+
+router.get('/beats/today', async (req, res, next) => {
+  try {
+    const days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+    const visitDay = String(req.query.day || days[new Date().getDay()]).toUpperCase();
+    const filter = {
+      tenantId: req.tenantId,
+      ...scope(req),
+      isActive: { $ne: false },
+      'beatPlan.visitDay': visitDay,
+    };
+    if (req.query.mine === 'true') filter['beatPlan.assignedRepId'] = req.userId;
+    const stops = await Company.find(filter)
+      .select('name phone address outstandingBalance creditLimit isCreditBlocked beatPlan')
+      .sort({ 'beatPlan.beatName': 1, name: 1 })
+      .lean();
+    res.json({ success: true, visitDay, count: stops.length, stops });
+  } catch (err) { next(err); }
+});
+
+router.post('/beats/:companyId/checkin', async (req, res, next) => {
+  try {
+    const { lat = null, lng = null, notes = '' } = req.body || {};
+    const company = await Company.findOneAndUpdate(
+      { _id: req.params.companyId, tenantId: req.tenantId, ...scope(req) },
+      {
+        $set: {
+          'beatPlan.lastCheckInAt': new Date(),
+          ...(lat != null && lng != null ? { 'beatPlan.lastCheckInCoords': { lat: Number(lat), lng: Number(lng) } } : {}),
+        },
+      },
+      { new: true }
+    );
+    if (!company) return res.sendStatus(404);
+    await logBusinessEvent({
+      req,
+      action: 'CRM_BEAT_CHECKIN',
+      entityType: 'Company',
+      entityId: company._id,
+      changes: { after: { beatName: company.beatPlan?.beatName, lat, lng, notes: String(notes).slice(0, 200) } },
+    });
+    res.json({ success: true, company });
+  } catch (err) { next(err); }
 });
 
 module.exports = router;

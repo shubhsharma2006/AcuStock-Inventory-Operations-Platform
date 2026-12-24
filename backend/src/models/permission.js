@@ -219,6 +219,7 @@ const PermissionSchema = new mongoose.Schema(
 
     // ===== ENTERPRISE MODULE & SECTION GOVERNANCE =====
     // Map of moduleId -> 'HIDDEN' | 'READ_ONLY' | 'FULL_ACCESS'
+    deniedPosActions: { type: [String], default: [] },
     moduleAccess: {
       type: Map,
       of: String,
@@ -257,7 +258,7 @@ const PermissionSchema = new mongoose.Schema(
  * SAFETY: Only enforce truly critical restrictions
  * Admin has full control over all other permissions
  */
-PermissionSchema.pre('save', function (next) {
+PermissionSchema.pre('save', function () {
   // LEDGER IMMUTABILITY - Applies to ALL roles including ADMIN
   // This is the ONLY hard lock - stock entries cannot be edited/deleted (SAP-style)
   this.canEditStock = false;
@@ -266,7 +267,6 @@ PermissionSchema.pre('save', function (next) {
   // No one can manage admins except through system
   this.canManageAdmins = false;
 
-  next();
 });
 
 PermissionSchema.index({ tenantId: 1, role: 1 }, { unique: true });

@@ -13,6 +13,7 @@ async function proxyRequest(request: NextRequest, path: string[]) {
   }
   const targetPath = path.length > 0 ? `/${path.join("/")}` : "/";
   const url = new URL(`${backendBaseUrl}/api${targetPath}`);
+  url.search = request.nextUrl.search;
 
   const headers = new Headers(request.headers);
   headers.delete("host");

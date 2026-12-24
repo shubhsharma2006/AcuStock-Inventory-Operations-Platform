@@ -69,14 +69,16 @@ class RedisService {
       this.client = new Redis(REDIS_URL, {
         lazyConnect: true,
         maxRetriesPerRequest: 3,
-        retryStrategy: (times) => (times > 3 ? null : Math.min(times * 200, 1000)),
+        retryStrategy: times => Math.min(times * 200, 1000),
+        reconnectOnError: err => err.message.startsWith('READONLY') ? 2 : false,
       });
 
-      this.client.on('connect', () => {
+      this.client.on('ready', () => {
         this.isRedisConnected = true;
         logger.info('✅ Redis Connected: Multi-node session & cache cluster ready');
       });
 
+      this.client.on('close', () => { this.isRedisConnected = false; });
       this.client.on('error', (err) => {
         this.isRedisConnected = false;
         logger.warn(`⚠️  Redis warning: ${err.message} — using In-Memory cache fallback`);

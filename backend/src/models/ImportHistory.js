@@ -61,6 +61,16 @@ const importHistorySchema = new mongoose.Schema({
   importedRecordIds: [{
     type: mongoose.Schema.Types.ObjectId
   }],
+  linkedVendorBillId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'VendorBill',
+    default: null
+  },
+  notes: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   isRolledBack: {
     type: Boolean,
     default: false,

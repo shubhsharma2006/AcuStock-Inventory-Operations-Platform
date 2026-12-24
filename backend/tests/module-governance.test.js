@@ -59,16 +59,6 @@ class MockGovernanceEngine {
     const effectiveMask = userPerm.maskFinancials != null ? userPerm.maskFinancials : rolePerm.maskFinancials;
     const effectiveExport = userPerm.disableExport != null ? userPerm.disableExport : rolePerm.disableExport;
 
-    // 1. User specific module override
-    const userMod = userPerm.moduleOverrides[moduleId];
-    if (userMod && userMod.access) {
-      if (userMod.expiresAt && new Date(userMod.expiresAt) < new Date()) {
-        // Expired -> fall through to role
-      } else {
-        return { access: userMod.access, maskFinancials: effectiveMask, disableExport: effectiveExport, appliedPersonaId: userPerm.appliedPersonaId };
-      }
-    }
-
     // 2. User specific section override
     if (sectionId && userPerm.sectionOverrides[sectionId] === false) {
       return { access: 'HIDDEN', maskFinancials: effectiveMask, disableExport: effectiveExport, appliedPersonaId: userPerm.appliedPersonaId };
@@ -77,6 +67,16 @@ class MockGovernanceEngine {
     // 3. Role disabled section
     if (sectionId && rolePerm.disabledSections.includes(sectionId)) {
       return { access: 'HIDDEN', maskFinancials: effectiveMask, disableExport: effectiveExport, appliedPersonaId: userPerm.appliedPersonaId };
+    }
+
+    // 1. User specific module override
+    const userMod = userPerm.moduleOverrides[moduleId];
+    if (userMod && userMod.access) {
+      if (userMod.expiresAt && new Date(userMod.expiresAt) < new Date()) {
+        // Expired -> fall through to role
+      } else {
+        return { access: userMod.access, maskFinancials: effectiveMask, disableExport: effectiveExport, appliedPersonaId: userPerm.appliedPersonaId };
+      }
     }
 
     // 4. Role module access
@@ -192,7 +192,7 @@ describe('Enterprise Module & Section Governance Engine Suite', () => {
     assert.notEqual(resDashboard.access, 'HIDDEN');
   });
 
-  it('5. should prioritize Worker / User custom override above role-level policy', () => {
+  it('5. should retain role section denial despite a worker grant', () => {
     // Role USER has products disabled
     engine.setRolePolicy('USER', {
       disabledSections: ['OPERATIONS_WMS'],
@@ -207,7 +207,7 @@ describe('Enterprise Module & Section Governance Engine Suite', () => {
     });
 
     const resWorker = engine.resolveAccess('worker-42', 'USER', 'products');
-    assert.equal(resWorker.access, 'FULL_ACCESS');
+    assert.equal(resWorker.access, 'HIDDEN');
 
     // Other workers still remain HIDDEN
     const resOther = engine.resolveAccess('worker-99', 'USER', 'products');

@@ -1,3 +1,4 @@
+const { workspaceUser } = require('../utils/workspace');
 const mongoose = require('mongoose');
 
 const isValidObjectIdString = (value) => {
@@ -79,17 +80,27 @@ const requireAuth = async (req, res, next) => {
       return res.status(401).json({ message: 'Authorization token missing or invalid' });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const passwordChange = req.method === 'POST' &&
+      /^\/api\/(?:v1\/)?auth\/change-password\/?$/.test((req.originalUrl || '').split('?')[0]);
+    let decoded;
+    let resetSession = false;
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (err) {
+      if (!passwordChange) throw err;
+      decoded = require('../utils/passwordChangeSession').verifyPasswordChangeSession(token);
+      resetSession = true;
+    }
 
     // Reject temporary MFA challenge tokens on standard protected APIs
-    if (decoded.mfaPending === true || decoded.purpose === 'MFA_AUTHENTICATION') {
+    if (decoded.type === 'refresh' || decoded.mfaPending === true || decoded.purpose === 'MFA_AUTHENTICATION') {
       return res.status(401).json({
         message: 'Two-factor authentication verification required',
         code: 'MFA_PENDING'
       });
     }
 
-    const user = await User.findById(decoded._id || decoded.id || decoded.userId).select('_id role isSuperAdmin isActive employmentStatus tokenVersion tenantId');
+    let user = await User.findById(decoded._id || decoded.id || decoded.userId).select('_id role isSuperAdmin isActive employmentStatus tokenVersion tenantId forcePasswordReset companyId assignedWarehouseId assignedWarehouses pharmacyCredentials');
 
     if (!user) {
       return res.status(401).json({ message: 'User not found' });
@@ -99,6 +110,9 @@ const requireAuth = async (req, res, next) => {
       return res.status(403).json({ message: 'Platform ownership could not be verified', code: 'PLATFORM_OWNER_REQUIRED' });
     }
 
+    if (Boolean(user.forcePasswordReset) !== resetSession) {
+      return res.status(403).json({ code: 'FORCE_PASSWORD_RESET', message: 'Change your password before continuing.' });
+    }
     if (!user.isActive || user.employmentStatus === 'TERMINATED') {
       return res.status(403).json({ 
         message: 'Account inactive or terminated. Contact admin.',
@@ -134,7 +148,13 @@ const requireAuth = async (req, res, next) => {
       req.isImpersonated = false;
     }
 
-    if (decoded.tenantId && user.tenantId && String(decoded.tenantId) !== String(user.tenantId)) {
+    req.primaryTenantId = user.tenantId;
+    req.primaryRole = user.role;
+    if (decoded.tenantId && String(decoded.tenantId) !== String(user.tenantId)) {
+      user = decoded.type === 'access' && !decoded.isImpersonated
+        ? await workspaceUser(user, decoded.tenantId) : null;
+    }
+    if (!user) {
       return res.status(401).json({
         message: 'Session tenant does not match account membership',
         code: 'TENANT_SESSION_MISMATCH'

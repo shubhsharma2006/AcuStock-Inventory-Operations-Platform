@@ -11,6 +11,28 @@ const transferItemSchema = new mongoose.Schema({
     required: true,
     min: 1
   },
+  lotId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'InventoryLot',
+    default: null
+  },
+  lotNumber: {
+    type: String,
+    trim: true,
+    uppercase: true,
+    default: ''
+  },
+  expiryDate: {
+    type: Date,
+    default: null
+  },
+  shippedUnitsPerPack: Number,
+  shippedPacksPerBox: Number,
+  packBreakdown: {
+    sealedBoxes: { type: Number, default: 0, min: 0 },
+    sealedPacks: { type: Number, default: 0, min: 0 },
+    looseUnits: { type: Number, default: 0, min: 0 }
+  },
   serialNumbers: [{
     type: String,
     trim: true,

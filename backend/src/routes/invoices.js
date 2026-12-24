@@ -458,78 +458,88 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// ── POST /api/invoices/:id/payments — Record Customer Payment ────
+// ── POST /api/invoices/:id/payments — Record Customer Payment (Atomic) ────
 router.post('/:id/payments', async (req, res) => {
   try {
-    const invoice = await Invoice.findOne({ _id: req.params.id, tenantId: req.tenantId });
-    if (!invoice) {
-      return res.status(404).json({ success: false, error: 'Invoice not found' });
-    }
-
     const amount = Number(req.body.amount);
     if (!amount || amount <= 0) {
       return res.status(400).json({ success: false, error: 'Payment amount must be greater than 0' });
     }
 
-    const currentDue = Number(invoice.financialSummary?.amountDue) || 0;
-    if (amount > currentDue) {
-      return res.status(400).json({
-        success: false,
-        error: `Payment amount ₹${amount.toLocaleString()} exceeds balance due of ₹${currentDue.toLocaleString()}`
+    const { receipt, invoice } = await mongoose.connection.transaction(async (session) => {
+      const invQ = Invoice.findOne({ _id: req.params.id, tenantId: req.tenantId });
+      if (session) invQ.session(session);
+      const inv = await invQ;
+
+      if (!inv) {
+        throw Object.assign(new Error('Invoice not found'), { statusCode: 404 });
+      }
+
+      const currentDue = Number(inv.financialSummary?.amountDue) || 0;
+      if (amount > currentDue) {
+        throw Object.assign(
+          new Error(`Payment amount ₹${amount.toLocaleString()} exceeds balance due of ₹${currentDue.toLocaleString()}`),
+          { statusCode: 400 }
+        );
+      }
+
+      // Generate sequence for Payment Receipt
+      const year = new Date().getFullYear();
+      const receiptNumber = await Counter.getNextSequence(req.tenantId, 'PAYMENT_RECEIPT', `REC-${year}`, 4);
+
+      const rec = new PaymentReceipt({
+        receiptNumber,
+        invoiceId: inv._id,
+        companyId: inv.companyId,
+        amount,
+        paymentDate: req.body.paymentDate ? new Date(req.body.paymentDate) : new Date(),
+        paymentMode: req.body.paymentMode || 'BANK_TRANSFER',
+        transactionReference: req.body.transactionReference || '',
+        bankName: req.body.bankName || '',
+        notes: req.body.notes || '',
+        receivedBy: req.userId,
+        tenantId: req.tenantId
       });
-    }
 
-    // Generate sequence for Payment Receipt
-    const year = new Date().getFullYear();
-    const receiptNumber = await Counter.getNextSequence(req.tenantId, 'PAYMENT_RECEIPT', `REC-${year}`, 4);
+      await rec.save(session ? { session } : {});
 
-    const receipt = new PaymentReceipt({
-      receiptNumber,
-      invoiceId: invoice._id,
-      companyId: invoice.companyId,
-      amount,
-      paymentDate: req.body.paymentDate ? new Date(req.body.paymentDate) : new Date(),
-      paymentMode: req.body.paymentMode || 'BANK_TRANSFER',
-      transactionReference: req.body.transactionReference || '',
-      bankName: req.body.bankName || '',
-      notes: req.body.notes || '',
-      receivedBy: req.userId,
-      tenantId: req.tenantId
+      // Update invoice balance and status
+      const newPaid = Math.round(((Number(inv.financialSummary.amountPaid) || 0) + amount) * 100) / 100;
+      const newDue = Math.round(Math.max(0, currentDue - amount) * 100) / 100;
+
+      inv.financialSummary.amountPaid = newPaid;
+      inv.financialSummary.amountDue = newDue;
+      inv.payments.push(rec._id);
+      inv.status = newDue === 0 ? 'PAID' : 'PARTIALLY_PAID';
+
+      await inv.save(session ? { session } : {});
+
+      // Reconcile Customer 360 outstanding balance & auto-release credit block if within limit
+      if (inv.companyId) {
+        const compQ = Company.findOne({ _id: inv.companyId, tenantId: req.tenantId });
+        if (session) compQ.session(session);
+        const company = await compQ;
+        if (company) {
+          company.outstandingBalance = Math.max(0, Math.round(((Number(company.outstandingBalance) || 0) - amount) * 100) / 100);
+          if (company.isCreditBlocked && company.creditLimit > 0 && company.outstandingBalance <= company.creditLimit) {
+            company.isCreditBlocked = false;
+            company.creditBlockReason = '';
+          }
+          await company.save(session ? { session } : {});
+        }
+      }
+
+      return { receipt: rec, invoice: inv };
     });
 
-    await receipt.save();
-
-    // Update invoice balance and status
-    const newPaid = Math.round(((Number(invoice.financialSummary.amountPaid) || 0) + amount) * 100) / 100;
-    const newDue = Math.round(Math.max(0, invoice.financialSummary.grandTotal - newPaid) * 100) / 100;
-
-    invoice.financialSummary.amountPaid = newPaid;
-    invoice.financialSummary.amountDue = newDue;
-    invoice.payments.push(receipt._id);
-
-    if (newDue === 0) {
-      invoice.status = 'PAID';
-    } else {
-      invoice.status = 'PARTIALLY_PAID';
-    }
-
-    await invoice.save();
-
-    // Reconcile Customer 360 outstanding balance
-    const company = await Company.findOne({ _id: invoice.companyId, tenantId: req.tenantId });
-    if (company) {
-      company.outstandingBalance = Math.max(0, (Number(company.outstandingBalance) || 0) - amount);
-      await company.save();
-    }
-
-    // Auto-post receipt to General Ledger
+    // Auto-post receipt to General Ledger (non-blocking)
     try {
       await journalEngine.postPaymentReceived(req.tenantId, {
         _id: receipt._id,
         receiptNumber: receipt.receiptNumber,
         paymentDate: receipt.paymentDate,
         amount: receipt.amount,
-        paymentMethod: receipt.paymentMethod
+        paymentMethod: receipt.paymentMode
       }, req.userId);
     } catch (glErr) {
       logger.warn('GL Auto-post receipt error: ' + glErr.message);
@@ -543,7 +553,35 @@ router.post('/:id/payments', async (req, res) => {
     });
   } catch (err) {
     logger.error('Record invoice payment error:', err);
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err.statusCode || 400).json({ success: false, error: err.message });
+  }
+});
+
+const { generateEInvoiceIrn, buildNicEInvoicePayload } = require('../services/gstComplianceService');
+
+// ── POST /api/invoices/:id/e-invoice — Generate NIC/GSP IRN & QR ──
+router.post('/:id/e-invoice', requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const result = await generateEInvoiceIrn({
+      tenantId: req.tenantId,
+      invoiceId: req.params.id,
+      userId: req.user._id,
+    });
+    res.json({ success: true, eInvoice: result.invoice.eInvoice, alreadyGenerated: result.alreadyGenerated });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ success: false, error: err.message });
+  }
+});
+
+// ── GET /api/invoices/:id/e-invoice/json — NIC Inv-1 v1.1 JSON ──
+router.get('/:id/e-invoice/json', requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const invoice = await Invoice.findOne({ _id: req.params.id, tenantId: req.tenantId }).populate('companyId');
+    if (!invoice) return res.status(404).json({ success: false, error: 'Invoice not found' });
+    const tenant = await Tenant.findById(req.tenantId).lean();
+    res.json(buildNicEInvoicePayload(invoice, tenant, invoice.companyId));
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 

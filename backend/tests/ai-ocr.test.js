@@ -33,7 +33,9 @@ describe('AcuStock Phase 2: Invoice & Packing Slip OCR', () => {
 
   before(async () => {
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(TEST_DB);
+      await mongoose.connect(process.env.PHARMACY_LIVE_MONGO_URI || TEST_DB, {
+        dbName: new URL(TEST_DB).pathname.slice(1),
+      });
     }
 
     tenantA = new mongoose.Types.ObjectId();

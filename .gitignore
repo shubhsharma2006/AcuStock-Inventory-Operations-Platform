@@ -94,3 +94,4 @@ Thumbs.db
 cookies.txt
 **/cookies.txt
 sessions/
+!docs/operations-sprint.md

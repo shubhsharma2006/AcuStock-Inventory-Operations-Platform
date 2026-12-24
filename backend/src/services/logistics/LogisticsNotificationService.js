@@ -71,7 +71,7 @@ _AcuStock Logistics Automated Tracking_`;
       const waResult = await whatsAppClient.sendTextMessage(cleanPhone, whatsAppMessage);
       
       // Secondary SMS Fallback Logging
-      logger.info(`📲 [SMS-GATEWAY-SIMULATION] To: +${cleanPhone} | "AcuStock Alert: Delivery failed for ${awb} (${reason}). Reschedule delivery within ${rtoCutoffHours}h at ${actionUrl}"`);
+      logger.info(`📲 [SMS-GATEWAY-SIMULATION] To: +${cleanPhone} | "AcuStock Alert: Delivery failed for ${awb} (${reason}). Reschedule delivery within ${rtoCutoffHours}h"`);
 
       return {
         success: true,

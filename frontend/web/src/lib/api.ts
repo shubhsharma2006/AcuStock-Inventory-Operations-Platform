@@ -11,12 +11,18 @@ async function parseResponse<T>(response: Response): Promise<T> {
   if (contentType.includes("application/json")) {
     const data = (await response.json()) as T & ApiErrorShape;
     if (!response.ok) {
-      const errPayload = data as { message?: string; error?: string; detail?: string; details?: string };
-      const err = new Error(errPayload.detail || errPayload.error || errPayload.message || "Request failed") as Error & { data?: any };
-      err.data = data;
+      const payload = data as { error?: string | { message?: string; requestId?: string }; requestId?: string; detail?: string };
+      const nested = typeof payload.error === "object" ? payload.error : undefined;
+      const reference = nested?.requestId || payload.requestId || response.headers.get("x-request-id");
+      const message = nested?.message || payload.detail || (typeof payload.error === "string" && payload.error) || data.message || "Request failed";
+      const err = Object.assign(new Error(reference ? message + " Support reference: " + reference : message), { data, requestId: reference });
       throw err;
     }
     return data as T;
+  }
+
+  if (contentType.includes("text/html")) {
+    throw new Error("The app could not reach its API. Please try again shortly.");
   }
 
   const text = await response.text();
@@ -166,6 +172,7 @@ export interface TwoFactorStatusResponse {
 }
 
 export interface TwoFactorAuthenticateResponse {
+  forcePasswordReset?: boolean;
   success: boolean;
   token: string;
   user: AuthUser;

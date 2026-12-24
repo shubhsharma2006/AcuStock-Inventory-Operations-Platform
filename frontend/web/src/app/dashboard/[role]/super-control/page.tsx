@@ -7,6 +7,8 @@ import type { Role } from "@/lib/acustock";
 import { ImpersonateModal } from "@/components/impersonate-modal";
 import { OffboardingModal } from "@/components/offboarding-modal";
 import { ModuleGovernanceView } from "./module-governance";
+import { SaasControlTowerView } from "./saas-control-tower";
+import { useSession } from "@/hooks/use-session";
 
 type SystemUser = {
   _id: string;
@@ -65,8 +67,10 @@ const PERMISSION_KEYS = [
 ];
 
 export default function SuperAdminControlPage() {
+  const { user: currentSessionUser } = useSession();
+  const isPlatformSuperAdmin = currentSessionUser?.role === "SUPER_ADMIN";
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"governance" | "users" | "permissions" | "sessions" | "ownership">("governance");
+  const [activeTab, setActiveTab] = useState<"governance" | "saas" | "users" | "permissions" | "sessions" | "ownership">("governance");
 
   // User filter states
   const [search, setSearch] = useState("");
@@ -298,6 +302,17 @@ export default function SuperAdminControlPage() {
           >
             🛡️ Module & Persona Governance
           </button>
+          {isPlatformSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("saas")}
+              className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                activeTab === "saas" ? "bg-amber-400 text-slate-950 font-bold shadow" : "text-slate-400 hover:text-white"
+              }`}
+            >
+              🏢 SaaS Tenants &amp; MRR
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveTab("users")}
@@ -339,6 +354,9 @@ export default function SuperAdminControlPage() {
 
       {/* TAB 0: ENTERPRISE MODULE & PERSONA GOVERNANCE */}
       {activeTab === "governance" && <ModuleGovernanceView />}
+
+      {/* TAB 0b: PLATFORM SAAS CONTROL TOWER */}
+      {activeTab === "saas" && isPlatformSuperAdmin && <SaasControlTowerView />}
 
       {/* TAB 1: ALL USERS & ACTIVATION STATUS */}
       {activeTab === "users" && (

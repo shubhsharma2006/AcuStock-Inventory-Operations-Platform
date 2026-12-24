@@ -9,11 +9,17 @@ import type { AccessLevel } from "@/lib/module-catalog";
 export interface MyModulesResponse {
   success: boolean;
   role: string;
+  actions?: Record<string, boolean>;
   modules: Record<string, AccessLevel>;
   disabledSections: string[];
   maskFinancials: boolean;
   disableExport: boolean;
   appliedPersonaId: string | null;
+  businessProfile?: string;
+  profileLabel?: string;
+  capabilities?: Record<string, boolean>;
+  moduleLabels?: Record<string, string>;
+  allowedUoms?: string[];
 }
 
 export function useMyModules() {
@@ -52,8 +58,9 @@ export function useMyModules() {
    * Helper to check access for a single module
    */
   const getModuleAccess = (moduleId: string): AccessLevel => {
+    if (!query.isSuccess) return "HIDDEN";
     if (query.data?.role === "SUPER_ADMIN") return "FULL_ACCESS";
-    return modules[moduleId] || "FULL_ACCESS";
+    return modules[moduleId] || "HIDDEN";
   };
 
   const isModuleHidden = (moduleId: string): boolean => {
@@ -70,11 +77,17 @@ export function useMyModules() {
 
   return {
     ...query,
+    canAct: (action: string) => query.isSuccess && query.data.actions?.[action] === true,
     modules,
     disabledSections,
     maskFinancials,
     disableExport,
     appliedPersonaId: query.data?.appliedPersonaId || null,
+    businessProfile: query.data?.businessProfile || "GENERAL_INVENTORY",
+    profileLabel: query.data?.profileLabel || "General Inventory",
+    capabilities: query.data?.capabilities || {},
+    moduleLabels: query.data?.moduleLabels || {},
+    allowedUoms: query.data?.allowedUoms || [],
     getModuleAccess,
     isModuleHidden,
     isModuleReadOnly,

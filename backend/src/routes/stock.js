@@ -1,3 +1,5 @@
+const { requireBranch } = require('../middleware/businessActions');
+const { requireModuleAccess } = require('../middleware/requireModuleAccess');
 const express = require('express');
 const mongoose = require('mongoose');
 const StockLedger = require('../models/StockLedger');
@@ -415,7 +417,7 @@ router.get('/serial-audit/:serial', requireAuth, async (req, res) => {
 
 // POST /api/stock/in - Create a new 'IN' entry
 // Allowed: ADMIN, MANAGER, USER (all can perform stock operations)
-router.post('/in', requireAuth, requireRole(['ADMIN', 'MANAGER', 'USER']), requirePermission('canStockIn'), validateRequest(schemas.stockIn), async (req, res) => {
+router.post('/in', requireAuth, requireModuleAccess('stock-in', 'FULL_ACCESS', 'inventory.stock.receive'), requireBranch('warehouseId'), requireRole(['ADMIN', 'MANAGER', 'USER']), requirePermission('canStockIn'), validateRequest(schemas.stockIn), async (req, res) => {
   const { productId, quantity, serialNumbers = [], supplier, condition, transaction, modelVariant, lot, batch, lotNumber, expiryDate, mfgDate, supplierBatchNumber, supplierWarrantyExpiry, costPrice, notes } = req.body;
 
   if (!productId || quantity === undefined || quantity === null) {

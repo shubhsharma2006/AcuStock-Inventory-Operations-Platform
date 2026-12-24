@@ -7,6 +7,7 @@
 
 const inventoryTools = require('../tools/inventory.tools');
 const ordersTools = require('../tools/orders.tools');
+const intelligenceTools = require('../tools/intelligence.tools');
 const { logAiEvent } = require('./audit');
 const logger = require('../../utils/logger');
 
@@ -139,6 +140,27 @@ const functionDeclarations = [
         }
       }
     }
+  },
+  {
+    name: 'getDailyLossReport',
+    description: 'Fetch the Morning Business Health Report: potential losses at risk (₹), recoverable money (₹), dead-stock capital, realized savings this month, and open actions requiring owner approval.',
+    parameters: { type: 'OBJECT', properties: {} }
+  },
+  {
+    name: 'getSmartPurchasingPlanTool',
+    description: 'Compute demand velocity, days of stock cover, best supplier prices, and a budget-constrained purchasing plan.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        budgetRupees: { type: 'NUMBER', description: 'Optional owner purchase budget cap in INR' },
+        targetCoverDays: { type: 'INTEGER', description: 'Target days of inventory cover (default: 30)' }
+      }
+    }
+  },
+  {
+    name: 'stageLossPreventionScanTool',
+    description: 'Scan inventory, branch transfers, supplier bills, and cash shifts to stage new Loss Prevention recommendations for owner approval (never mutates ledgers without approval).',
+    parameters: { type: 'OBJECT', properties: {} }
   }
 ];
 
@@ -151,7 +173,10 @@ const toolHandlers = {
   queryReorderRecommendations: inventoryTools.queryReorderRecommendations,
   getOrderStatus: ordersTools.getOrderStatus,
   listBackorders: ordersTools.listBackorders,
-  draftPurchaseOrder: ordersTools.draftPurchaseOrder
+  draftPurchaseOrder: ordersTools.draftPurchaseOrder,
+  getDailyLossReport: intelligenceTools.getDailyLossReport,
+  getSmartPurchasingPlanTool: intelligenceTools.getSmartPurchasingPlanTool,
+  stageLossPreventionScanTool: intelligenceTools.stageLossPreventionScanTool
 };
 
 /**

@@ -56,6 +56,20 @@ const vendorBillItemSchema = new mongoose.Schema({
   total: {
     type: Number,
     required: true
+  },
+  // Pharmacy batch & ex-GST cost breakdown
+  freeBonusQty: { type: Number, default: 0, min: 0 },
+  physicalQtyReceived: { type: Number, default: 0, min: 0 },
+  shortageQty: { type: Number, default: 0, min: 0 },
+  purchaseDiscountPercent: { type: Number, default: 0, min: 0, max: 100 },
+  batchNumber: { type: String, trim: true, uppercase: true, default: '' },
+  lotId: { type: mongoose.Schema.Types.ObjectId, ref: 'InventoryLot', default: null },
+  costPaise: { type: Number, default: 0, min: 0 },
+  inputGstPaise: { type: Number, default: 0, min: 0 },
+  shortagePolicy: {
+    type: String,
+    enum: ['CLAIMABLE_SHORTAGE', 'ABSORBED_BY_BUSINESS'],
+    default: 'CLAIMABLE_SHORTAGE'
   }
 });
 
@@ -70,6 +84,26 @@ const vendorBillSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
+  vendorInvoiceNumberNormalized: {
+    type: String,
+    trim: true,
+    uppercase: true,
+    default: function () {
+      return this.vendorInvoiceNumber
+        ? String(this.vendorInvoiceNumber).trim().toUpperCase()
+        : undefined;
+    }
+  },
+  supplierGstin: {
+    type: String,
+    trim: true,
+    uppercase: true,
+    default: ''
+  },
+  supplierInvoiceDate: {
+    type: Date,
+    default: null
+  },
   supplierId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Company',
@@ -79,8 +113,24 @@ const vendorBillSchema = new mongoose.Schema({
   purchaseOrderId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'PurchaseOrder',
-    required: true,
+    required: false,
+    default: null,
     index: true
+  },
+  importHistoryId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'ImportHistory',
+    default: null
+  },
+  shortageClaimStatus: {
+    type: String,
+    enum: ['NONE', 'CLAIMED', 'CREDIT_RECEIVED', 'WRITTEN_OFF'],
+    default: 'NONE'
+  },
+  shortageClaimPaise: {
+    type: Number,
+    default: 0,
+    min: 0
   },
   billDate: {
     type: Date,
@@ -152,9 +202,25 @@ const vendorBillSchema = new mongoose.Schema({
   timestamps: true
 });
 
+vendorBillSchema.pre('validate', function () {
+  if (this.vendorInvoiceNumber && !this.vendorInvoiceNumberNormalized) {
+    this.vendorInvoiceNumberNormalized = String(this.vendorInvoiceNumber).trim().toUpperCase();
+  }
+});
+
 vendorBillSchema.index({ tenantId: 1, billNumber: 1 }, { unique: true });
 vendorBillSchema.index({ tenantId: 1, status: 1, dueDate: 1 });
 vendorBillSchema.index({ tenantId: 1, supplierId: 1, billDate: -1 });
+vendorBillSchema.index(
+  { tenantId: 1, supplierId: 1, vendorInvoiceNumberNormalized: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: { $in: vendorBillSchema.path('status').enumValues.filter(value => value !== 'CANCELLED') },
+      vendorInvoiceNumberNormalized: { $exists: true, $type: 'string' },
+    },
+  }
+);
 
 vendorBillSchema.plugin(tenantIsolationPlugin);
 

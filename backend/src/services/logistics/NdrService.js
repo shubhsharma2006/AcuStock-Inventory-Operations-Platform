@@ -65,6 +65,7 @@ class NdrService {
    * Ingest a failed delivery event from carrier webhook or poller.
    */
   static async ingestNdrEvent({
+    tenantId,
     shipmentId,
     awb,
     carrier = 'BIGSHIP',
@@ -73,7 +74,8 @@ class NdrService {
     cutoffHours = 48
   }) {
     const query = shipmentId ? { _id: shipmentId } : { awb };
-    const shipment = await Shipment.findOne(query);
+    if (!tenantId) throw new Error('Tenant required');
+    const shipment = await Shipment.findOne({ ...query, tenantId });
 
     if (!shipment) {
       throw new Error(`Shipment not found for NDR ingestion: ${shipmentId || awb}`);
@@ -107,6 +109,10 @@ class NdrService {
       notes: `Delivery attempt #${attemptCount} failed: ${rawReason} [${classified}]. RTO Cutoff: ${rtoCutoffAt.toISOString()}`
     });
 
+    const crypto = require('node:crypto');
+    const instructionKey = crypto.randomBytes(32).toString('hex');
+    shipment.ndrInstructionHash = crypto.createHash('sha256').update(instructionKey).digest('hex');
+    shipment.ndrInstructionExpires = rtoCutoffAt;
     await shipment.save();
 
     // Create Tracking Event
@@ -138,7 +144,10 @@ class NdrService {
     };
 
     // Asynchronously dispatch WhatsApp/SMS alert
-    LogisticsNotificationService.sendNdrAlert(alertPayload).catch(err => {
+    LogisticsNotificationService.sendNdrAlert({
+      ...alertPayload,
+      trackingUrl: alertPayload.trackingUrl + '#instruction=' + shipment.tenantId + '.' + instructionKey
+    }).catch(err => {
       logger.error(`Failed to dispatch NDR alert for AWB ${shipment.awb}:`, err.message);
     });
 

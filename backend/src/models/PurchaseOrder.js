@@ -43,6 +43,7 @@ const purchaseOrderSchema = new mongoose.Schema({
   totalValue: { type: Number, default: 0 },   // sum of lineTotals
   currency: { type: String, default: 'INR', uppercase: true, trim: true },
 
+  acknowledgedAt: Date,
   expectedDeliveryDate: Date,
   actualDeliveryDate: Date,
 

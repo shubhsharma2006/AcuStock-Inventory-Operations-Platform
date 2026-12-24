@@ -23,17 +23,28 @@ const jwt      = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User     = require('../models/User');
 const Tenant   = require('../models/Tenant');
+const UserTenantMembership = require('../models/UserTenantMembership');
+const {
+  VALID_BUSINESS_PROFILES,
+  getBusinessProfilePreset,
+  buildTenantEntitlements,
+} = require('../config/businessProfiles');
+const { getPlan } = require('../config/PlanCatalog');
 const { validatePasswordStrength } = require('../utils/passwordValidator');
 const Permission = require('../models/permission');
 const logger   = require('../utils/logger');
 
 const router = express.Router();
 
-// ── Free plan limits (starter trial) ──────────────────────────
+// ── 14-Day Professional Trial Limits ──────────────────────────
+const proPresetLimits = getPlan('professional')?.limits || {};
 const TRIAL_PLAN_LIMITS = {
-  maxUsers:   15,
-  maxItems:   500,
-  maxStorage: 1024  // MB
+  maxUsers:      proPresetLimits.maxUsers ?? 50,
+  maxItems:      proPresetLimits.maxItems ?? 15000,
+  maxWarehouses: proPresetLimits.maxWarehouses ?? 10,
+  maxStorage:    proPresetLimits.maxStorage ?? 10240,
+  maxAiQueries:  proPresetLimits.maxAiQueries ?? 5000,
+  maxOcrScans:   proPresetLimits.maxOcrScans ?? 1000
 };
 
 // Default ADMIN permissions (mirrored from seedPermissions.js)
@@ -97,9 +108,16 @@ router.post('/register-tenant', async (req, res) => {
         email,
         password,
         industry   = 'Other',
+        businessProfile = 'GENERAL_INVENTORY',
         timezone   = 'Asia/Kolkata',
         currency   = 'INR'
       } = req.body || {};
+
+      const resolvedProfile = VALID_BUSINESS_PROFILES.includes(businessProfile)
+        ? businessProfile
+        : 'GENERAL_INVENTORY';
+      const profilePreset = getBusinessProfilePreset(resolvedProfile);
+      const entitlements = buildTenantEntitlements(resolvedProfile);
 
       const errors = [];
 
@@ -144,8 +162,8 @@ router.post('/register-tenant', async (req, res) => {
 
       // Derive and check slug uniqueness
       const baseSlug = generateSlug(normalizedName);
-      if (!baseSlug) {
-        const err = new Error('Workspace name must contain at least one alphanumeric character');
+      if (!baseSlug || baseSlug === 'root-tenant') {
+        const err = new Error('Workspace name is invalid or reserved');
         err.statusCode = 400;
         throw err;
       }
@@ -157,22 +175,27 @@ router.post('/register-tenant', async (req, res) => {
         slug = `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`;
       }
 
-      // ── 3. Create Tenant ────────────────────────────────────
+      // ── 3. Create Tenant (14-Day Professional Trial) ────────
       const trialExpiresAt = new Date();
       trialExpiresAt.setDate(trialExpiresAt.getDate() + 14); // 14-day trial
 
       const [tenant] = await Tenant.create([{
-        name:          normalizedName,
+        name:               normalizedName,
         slug,
-        plan:          'starter',
-        status:        'TRIALING',
-        isActive:      true,
-        planExpiresAt: trialExpiresAt,
-        limits:        TRIAL_PLAN_LIMITS,
+        plan:               'professional',
+        status:             'ACTIVE',
+        subscriptionStatus: 'TRIALING',
+        isActive:           true,
+        planExpiresAt:      trialExpiresAt,
+        trialEndsAt:        trialExpiresAt,
+        limits:             TRIAL_PLAN_LIMITS,
+        businessProfile:    resolvedProfile,
+        entitlements,
         settings: {
           timezone,
           currency,
-          dateFormat: 'YYYY-MM-DD'
+          dateFormat: 'YYYY-MM-DD',
+          valuationMethod: profilePreset.defaultValuationMethod || 'FIFO'
         }
       }], { session });
 
@@ -192,12 +215,19 @@ router.post('/register-tenant', async (req, res) => {
         passwordChangedBy: 'SYSTEM'
       }], { session });
 
-      // Update tenant to link ownerId
+      // Update tenant to link ownerId & create multi-business membership
       await Tenant.findOneAndUpdate(
         { _id: tenant._id },
         { $set: { ownerId: adminUser._id } },
         { session }
       );
+      await UserTenantMembership.create([{
+        userId: adminUser._id,
+        tenantId: tenant._id,
+        role: 'ADMIN',
+        isDefault: true,
+        isActive: true
+      }], { session });
 
       // ── 5. Seed Default ADMIN Permissions ──────────────────
       const existingPerms = await Permission.findOne(
@@ -239,12 +269,13 @@ router.post('/register-tenant', async (req, res) => {
 
       result = {
         tenant: {
-          id:            tenant._id,
-          name:          tenant.name,
-          slug:          tenant.slug,
-          plan:          tenant.plan,
-          status:        tenant.status,
-          trialExpiresAt: trialExpiresAt
+          id:              tenant._id,
+          name:            tenant.name,
+          slug:            tenant.slug,
+          plan:            tenant.plan,
+          status:          tenant.status,
+          businessProfile: tenant.businessProfile,
+          trialExpiresAt:  trialExpiresAt
         },
         admin: {
           id:    adminUser._id,

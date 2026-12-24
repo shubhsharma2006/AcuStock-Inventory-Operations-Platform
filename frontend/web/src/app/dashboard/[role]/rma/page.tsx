@@ -18,6 +18,9 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { useMyModules } from "@/hooks/use-module-permission";
+import { ModuleGuard } from "@/components/ModuleGuard";
+import { PharmacyReturnsPanel } from "@/components/pharmacy/PharmacyReturnsPanel";
 import { CreateRmaModal } from "@/components/rma/create-rma-modal";
 import { InspectRmaModal } from "@/components/rma/inspect-rma-modal";
 import { PrintableCreditNoteView, CreditNoteData } from "@/components/credit-notes/printable-credit-note-view";
@@ -64,6 +67,12 @@ interface RmaMetrics {
 }
 
 export default function RmaDashboardPage() {
+  const { businessProfile } = useMyModules();
+  const isPharmacy =
+    businessProfile === "PHARMACY_RETAIL" ||
+    businessProfile === "PHARMA_WHOLESALE" ||
+    businessProfile === "PHARMACY_HYBRID";
+  const [useStandardRma, setUseStandardRma] = useState(false);
   const [rmas, setRmas] = useState<RmaListItem[]>([]);
   const [metrics, setMetrics] = useState<RmaMetrics>({
     totalPending: 0,
@@ -147,8 +156,39 @@ export default function RmaDashboardPage() {
     }
   };
 
+  if (isPharmacy && !useStandardRma) {
+    return (
+      <ModuleGuard moduleId="rma">
+        <div className="p-6 max-w-7xl mx-auto space-y-4">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setUseStandardRma(true)}
+              className="rounded-lg border border-white/10 bg-slate-900/60 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+            >
+              Switch to Standard B2B RMA
+            </button>
+          </div>
+          <PharmacyReturnsPanel />
+        </div>
+      </ModuleGuard>
+    );
+  }
+
   return (
+    <ModuleGuard moduleId="rma">
     <div className="p-6 max-w-7xl mx-auto space-y-6">
+      {isPharmacy && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setUseStandardRma(false)}
+            className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-300"
+          >
+            Switch to Pharmacy Counter Returns &amp; RTV
+          </button>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -456,6 +496,7 @@ export default function RmaDashboardPage() {
         />
       )}
     </div>
+    </ModuleGuard>
   );
 }
 

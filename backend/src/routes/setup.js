@@ -6,6 +6,7 @@
  * After a SUPER_ADMIN exists this route is permanently disabled (returns 403).
  */
 
+const crypto = require('node:crypto');
 const express = require('express');
 const bcrypt  = require('bcryptjs');
 const User    = require('../models/User');
@@ -27,6 +28,12 @@ router.get('/status', async (req, res) => {
 // Creates the first SUPER_ADMIN. Disabled once one already exists.
 router.post('/', async (req, res) => {
   try {
+    const secret = process.env.BOOTSTRAP_TOKEN;
+    const supplied = req.get('X-Bootstrap-Token');
+    const digest = value => crypto.createHash('sha256').update(value).digest();
+    if (!secret || !supplied || !crypto.timingSafeEqual(digest(secret), digest(supplied))) {
+      return res.status(403).json({ message: 'Operator bootstrap credential required' });
+    }
     // Guard: only allowed when no SUPER_ADMIN exists
     const existing = await User.findOne({ isSuperAdmin: true });
     if (existing) {
@@ -56,34 +63,30 @@ router.post('/', async (req, res) => {
     }
 
     const Tenant = require('../models/Tenant');
-    let rootTenant = await Tenant.findOne({ slug: 'root-tenant' });
-    if (!rootTenant) {
-      rootTenant = await Tenant.create({
-        name: 'Root Organization',
-        slug: 'root-tenant',
-        status: 'ACTIVE',
-        plan: 'ENTERPRISE'
-      });
-    }
+    const superAdmin = await User.db.transaction(async session => {
+      const [rootTenant] = await Tenant.create([{
+        name: 'Root Organization', slug: 'root-tenant', status: 'ACTIVE', plan: 'enterprise'
+      }], { session });
+      const salt         = await bcrypt.genSalt(10);
+      const hashedPw     = await bcrypt.hash(password, salt);
 
-    const salt         = await bcrypt.genSalt(10);
-    const hashedPw     = await bcrypt.hash(password, salt);
+      const [superAdmin] = await User.create([{
+        name:         name.trim(),
+        email:        email.toLowerCase().trim(),
+        password:     hashedPw,
+        role:         'SUPER_ADMIN',
+        isSuperAdmin: true,
+        isActive:     true,
+        tenantId:     rootTenant._id,
+        passwordChangedBy: 'SYSTEM'
+      }], { session });
 
-    const superAdmin = await User.create({
-      name:         name.trim(),
-      email:        email.toLowerCase().trim(),
-      password:     hashedPw,
-      role:         'SUPER_ADMIN',
-      isSuperAdmin: true,
-      isActive:     true,
-      tenantId:     rootTenant._id,
-      passwordChangedBy: 'SYSTEM'
+      rootTenant.ownerId = superAdmin._id;
+      await rootTenant.save({ session });
+
+      return superAdmin;
     });
-
-    rootTenant.ownerId = superAdmin._id;
-    await rootTenant.save();
-
-    console.log(`✅ Super Admin created: ${superAdmin.email} with Tenant: ${rootTenant._id}`);
+    console.log(`✅ Super Admin created: ${superAdmin.email} with Tenant: ${superAdmin.tenantId}`);
 
     res.status(201).json({
       message: 'Super Admin created successfully. You can now log in.',

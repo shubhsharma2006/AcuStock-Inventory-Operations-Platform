@@ -52,9 +52,44 @@ const rmaItemSchema = new mongoose.Schema({
   },
   disposition: {
     type: String,
-    enum: ['PENDING', 'RESTOCK', 'SCRAP', 'RETURN_TO_VENDOR'],
+    enum: ['PENDING', 'RESTOCK', 'QUARANTINE', 'SCRAP', 'RETURN_TO_VENDOR'],
     default: 'PENDING'
   },
+  invoiceItemId: {
+    type: mongoose.Schema.Types.ObjectId,
+    default: null
+  },
+  lotId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'InventoryLot',
+    default: null
+  },
+  batchNumber: {
+    type: String,
+    trim: true,
+    uppercase: true,
+    default: ''
+  },
+  expiryDate: {
+    type: Date,
+    default: null
+  },
+  dispenseMode: {
+    type: String,
+    enum: ['BOX', 'PACK', 'LOOSE', 'STANDARD'],
+    default: 'STANDARD'
+  },
+  baseUnitsReturned: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  taxablePaise: { type: Number, default: 0, min: 0 },
+  cgstPaise: { type: Number, default: 0, min: 0 },
+  sgstPaise: { type: Number, default: 0, min: 0 },
+  igstPaise: { type: Number, default: 0, min: 0 },
+  costReversalPaise: { type: Number, default: 0, min: 0 },
+  refundPaise: { type: Number, default: 0, min: 0 },
   restockedLotId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'InventoryLot'
@@ -72,10 +107,21 @@ const rmaSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
+  returnChannel: {
+    type: String,
+    enum: ['COUNTER', 'TRADE'],
+    default: 'TRADE',
+    index: true
+  },
+  returnDirection: {
+    type: String,
+    enum: ['CUSTOMER_RETURN', 'SUPPLIER_RTV'],
+    default: 'CUSTOMER_RETURN'
+  },
   invoiceId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Invoice',
-    required: true,
+    required: function () { return this.returnDirection !== 'SUPPLIER_RTV'; },
     index: true
   },
   salesOrderId: {
@@ -85,8 +131,15 @@ const rmaSchema = new mongoose.Schema({
   companyId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Company',
-    required: true,
+    required: function () { return this.returnChannel !== 'COUNTER'; },
     index: true
+  },
+  packagingIntact: { type: Boolean, default: false },
+  coldChainMaintained: { type: Boolean, default: true },
+  pharmacistVerifiedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null
   },
   warehouseId: {
     type: mongoose.Schema.Types.ObjectId,

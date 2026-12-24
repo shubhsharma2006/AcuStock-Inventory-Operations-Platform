@@ -1,5 +1,6 @@
 "use client";
 
+import { useMyModules } from "@/hooks/use-module-permission";
 import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
@@ -61,6 +62,7 @@ interface CrmDeal {
   assignedTo?: { _id: string; name: string; email?: string } | null;
   items: CrmItem[];
   quoteNumber?: string;
+  quoteApprovedAt?: string;
   quotationNumber?: string;
   quoteValidityDays?: number;
   quoteExpiresAt?: string;
@@ -106,6 +108,7 @@ const STAGE_CONFIG: Record<string, { label: string; color: string; bg: string; b
 };
 
 export default function CrmPipelinePage() {
+  const { canAct } = useMyModules();
   const queryClient = useQueryClient();
   const params = useParams();
   const role = (params?.role as string) || "admin";
@@ -119,6 +122,7 @@ export default function CrmPipelinePage() {
 
   // Fetch Kanban & Pipeline Metrics
   const { data, isLoading } = useQuery<KanbanResponse>({
+    enabled:canAct("crm.customer.read"),
     queryKey: ["crm-kanban"],
     queryFn: () => apiFetch("/crm/kanban"),
     refetchInterval: 15000,
@@ -132,6 +136,7 @@ export default function CrmPipelinePage() {
 
   // Fetch Companies for customer selector
   const { data: companiesData } = useQuery<{ companies: any[] }>({
+    enabled:canAct("crm.customer.read"),
     queryKey: ["companies-list-dropdown"],
     queryFn: () => apiFetch("/companies?limit=100"),
   });
@@ -152,6 +157,17 @@ export default function CrmPipelinePage() {
         });
       }
     },
+  });
+
+  const approveQuote = useMutation({
+    mutationFn: (deal: CrmDeal) => apiFetch<{deal: CrmDeal}>(`/crm/deals/${deal._id}/approve-quote`, {
+      method: "POST", body: JSON.stringify({ quoteNumber: deal.quoteNumber }),
+    }),
+    onSuccess: ({deal}) => {
+      setSelectedDeal(deal);
+      queryClient.invalidateQueries({queryKey: ["crm-kanban"]});
+    },
+    onError: (error) => window.alert(error.message),
   });
 
   // Reserve Stock Mutation
@@ -190,11 +206,13 @@ export default function CrmPipelinePage() {
     },
     onError: (err: any, variables) => {
       if (err?.creditBlocked || String(err?.message || err?.error || "").toLowerCase().includes("credit limit")) {
+        if (!canAct("crm.credit.override") || variables.allowCreditOverride) return alert("Credit approval required.");
         const proceed = confirm(
           `⚠️ CUSTOMER CREDIT LIMIT EXCEEDED!\n\n${err?.error || err?.message || err}\n\nDo you want to authorize a Manager Credit Override to proceed with fulfillment?`
         );
         if (proceed) {
-          const reason = prompt("Enter authorization reason for the audit log:", "Director Commercial Approval") || "Manager Credit Override";
+          const reason = prompt("Enter authorization reason for the audit log:")?.trim();
+          if (!reason) return;
           convertToSoMutation.mutate({
             id: variables.id,
             allowCreditOverride: true,
@@ -208,6 +226,16 @@ export default function CrmPipelinePage() {
   });
 
   const kanban = data?.kanban || {};
+  if (!canAct("crm.customer.read")) return <p className="p-6">Customer access unavailable.</p>;
+  async function exportCustomers() {
+    try {
+      const result = await apiFetch<{customers:unknown[]}>("/crm/customers/export");
+      const href = URL.createObjectURL(new Blob([JSON.stringify(result.customers)],{type:"application/json"}));
+      const a = document.createElement("a");
+      a.href=href; a.download="customers.json"; a.click();
+      setTimeout(()=>URL.revokeObjectURL(href),1000);
+    } catch (error) { alert(error instanceof Error ? error.message : "Export failed"); }
+  }
   const metrics = data?.metrics || {
     totalPipelineValue: 0,
     totalDealsCount: 0,
@@ -233,6 +261,7 @@ export default function CrmPipelinePage() {
         </div>
 
         <div className="flex items-center gap-3">
+          {canAct("crm.customer.export") && <button className="rounded-lg border border-slate-600 p-2 text-sm" onClick={exportCustomers}>Export customers</button>}
           <div className="flex rounded-xl border border-white/10 bg-slate-900/80 p-1">
             <button
               onClick={() => setViewMode("kanban")}
@@ -586,7 +615,8 @@ export default function CrmPipelinePage() {
           onStageChange={(newStage) => updateStageMutation.mutate({ id: selectedDeal._id, stage: newStage })}
           onReserveStock={(days) => reserveStockMutation.mutate({ id: selectedDeal._id, days })}
           onConvertToSo={() => convertToSoMutation.mutate({ id: selectedDeal._id })}
-          onOpenQuote={(dealId) => setActiveQuoteDealId(dealId)}
+          onApprove={canAct("crm.quotation.approve") ? () => approveQuote.mutate(selectedDeal) : undefined}
+          onOpenQuote={canAct(selectedDeal.quoteNumber ? "crm.quotation.read" : "crm.quotation.create") ? (dealId) => setActiveQuoteDealId(dealId) : undefined}
           onOpenCustomer360={(companyId) => setActiveCustomer360CompanyId(companyId)}
           isReserving={reserveStockMutation.isPending}
           isConverting={convertToSoMutation.isPending}
@@ -998,6 +1028,7 @@ function DealDetailDrawer({
   onStageChange,
   onReserveStock,
   onConvertToSo,
+  onApprove,
   onOpenQuote,
   onOpenCustomer360,
   isReserving,
@@ -1009,6 +1040,7 @@ function DealDetailDrawer({
   onStageChange: (stage: string) => void;
   onReserveStock: (days: number) => void;
   onConvertToSo: () => void;
+  onApprove?: () => void;
   onOpenQuote?: (dealId: string) => void;
   onOpenCustomer360?: (companyId: string) => void;
   isReserving: boolean;
@@ -1131,6 +1163,9 @@ function DealDetailDrawer({
                   </p>
                 </div>
               </div>
+              {deal.quoteApprovedAt ? <span className="text-xs text-emerald-300">Approved</span> :
+                deal.quoteNumber && onApprove && <button type="button" onClick={onApprove}
+                  className="rounded-lg bg-emerald-700 px-3 py-2 text-xs text-white">Approve quote</button>}
               {onOpenQuote && (
                 <button
                   type="button"

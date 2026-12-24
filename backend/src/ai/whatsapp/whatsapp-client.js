@@ -39,7 +39,7 @@ class WhatsAppClient {
     const cleanTo = to.replace(/\D/g, '');
 
     if (!this.isLive) {
-      logger.info(`📱 [WHATSAPP-SIMULATION] To: +${cleanTo}\nMessage:\n${text}\n----------------------`);
+      logger.info(`📱 [WHATSAPP-SIMULATION] To: +${cleanTo}\nMessage:\n${text.replace(/#instruction=[^\s]+/g, '#instruction=[redacted]')}\n----------------------`);
       return {
         success: true,
         mode: 'simulated',

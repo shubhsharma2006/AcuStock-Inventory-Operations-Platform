@@ -1859,4 +1859,33 @@ router.get('/tally-xml', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), asy
   }
 });
 
+const { getGstr1Export, reconcileGstr2bEntries } = require('../services/gstComplianceService');
+const VendorBill = require('../models/VendorBill');
+
+// GET /api/reports/gstr-1 - GSTR-1 B2B/B2CS/CDNR/HSN export
+router.get('/gstr-1', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const data = await getGstr1Export({
+      tenantId: req.tenantId,
+      fromDate: req.query.fromDate,
+      toDate: req.query.toDate,
+    });
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/reports/gstr-2b/reconcile - Reconcile uploaded GSTR-2B JSON against VendorBills
+router.post('/gstr-2b/reconcile', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const vendorBills = await VendorBill.find({ tenantId: req.tenantId }).populate('supplierId', 'gstin name').lean();
+    const result = reconcileGstr2bEntries({ vendorBills, gstr2bEntries: entries });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 module.exports = router;

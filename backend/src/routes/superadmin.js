@@ -18,6 +18,9 @@ const AuditLog = require('../models/AuditLog');
 const Warehouse = require('../models/Warehouse');
 const StockTransfer = require('../models/StockTransfer');
 const PurchaseOrder = require('../models/PurchaseOrder');
+const Tenant = require('../models/Tenant');
+const PaymentTransaction = require('../models/PaymentTransaction');
+const { getPlan } = require('../config/PlanCatalog');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const logger = require('../utils/logger');
 
@@ -686,6 +689,146 @@ router.post('/users/:userId/offboard', superAuth, async (req, res) => {
   } catch (err) {
     logger.error('SuperAdmin offboard user error:', err);
     res.status(500).json({ success: false, error: 'Failed to offboard user' });
+  }
+});
+
+// =========================================================================
+// SaaS Operator Control Tower (Strictly SUPER_ADMIN cross-tenant endpoints)
+// =========================================================================
+
+// GET /api/superadmin/tenants - List all customer organizations & quotas
+router.get('/tenants', requireAuth, requireRole(['SUPER_ADMIN']), async (req, res) => {
+  try {
+    const filter = {};
+    if (req.query.profile) filter.businessProfile = String(req.query.profile).toUpperCase();
+    if (req.query.plan) filter.plan = String(req.query.plan).toLowerCase();
+    if (req.query.status) filter.status = String(req.query.status).toUpperCase();
+
+    const tenants = await Tenant.find(filter)
+      .populate('ownerId', 'name email')
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean();
+
+    return res.json({ success: true, tenants });
+  } catch (err) {
+    logger.error('SuperAdmin list tenants error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to fetch tenants' });
+  }
+});
+
+// GET /api/superadmin/revenue-metrics - Platform MRR, trial counts & payment feed
+router.get('/revenue-metrics', requireAuth, requireRole(['SUPER_ADMIN']), async (req, res) => {
+  try {
+    const [tenants, recentTransactions] = await Promise.all([
+      Tenant.find({}).select('plan billingCycle subscriptionStatus status businessProfile').lean(),
+      PaymentTransaction.find({}, null, { skipTenantIsolation: true })
+        .sort({ createdAt: -1 })
+        .limit(25)
+        .populate('tenantId', 'name plan')
+        .lean(),
+    ]);
+
+    let estimatedMrrInr = 0;
+    let activePaidCount = 0;
+    let trialingCount = 0;
+    let suspendedCount = 0;
+
+    for (const t of tenants) {
+      if (t.status === 'SUSPENDED') suspendedCount += 1;
+      if (t.subscriptionStatus === 'TRIALING') trialingCount += 1;
+      if (t.subscriptionStatus === 'ACTIVE' && t.plan !== 'free') {
+        activePaidCount += 1;
+        const plan = getPlan(t.plan);
+        if (plan) {
+          estimatedMrrInr += t.billingCycle === 'ANNUAL'
+            ? Math.round((plan.annualPrice?.INR || 0) / 12)
+            : (plan.price?.INR || 0);
+        }
+      }
+    }
+
+    return res.json({
+      success: true,
+      metrics: {
+        totalTenants: tenants.length,
+        activePaidCount,
+        trialingCount,
+        suspendedCount,
+        estimatedMrrInr,
+      },
+      recentTransactions,
+    });
+  } catch (err) {
+    logger.error('SuperAdmin revenue metrics error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to compute revenue metrics' });
+  }
+});
+
+// PATCH /api/superadmin/tenants/:tenantId - Override plan, extend trial, or suspend/activate tenant
+router.patch('/tenants/:tenantId', requireAuth, requireRole(['SUPER_ADMIN']), async (req, res) => {
+  try {
+    const tenant = await Tenant.findById(req.params.tenantId);
+    if (!tenant) {
+      return res.status(404).json({ success: false, error: 'Tenant not found' });
+    }
+
+    const { plan, status, extendTrialDays, enabledModules } = req.body || {};
+    const changes = {};
+
+    if (plan) {
+      const planCfg = getPlan(plan);
+      if (!planCfg) return res.status(400).json({ success: false, error: `Unknown plan "${plan}"` });
+      tenant.plan = planCfg.id;
+      tenant.limits = {
+        maxUsers: planCfg.limits.maxUsers,
+        maxItems: planCfg.limits.maxItems,
+        maxWarehouses: planCfg.limits.maxWarehouses ?? 1,
+        maxStorage: planCfg.limits.maxStorage,
+        maxAiQueries: planCfg.limits.maxAiQueries ?? 50,
+        maxOcrScans: planCfg.limits.maxOcrScans ?? 10,
+      };
+      if (planCfg.id !== 'free' && tenant.subscriptionStatus !== 'ACTIVE') {
+        tenant.subscriptionStatus = 'ACTIVE';
+      }
+      changes.plan = planCfg.id;
+    }
+
+    if (status && ['ACTIVE', 'SUSPENDED', 'TRIALING'].includes(status)) {
+      tenant.status = status;
+      tenant.isActive = status !== 'SUSPENDED';
+      changes.status = status;
+    }
+
+    if (Number.isFinite(Number(extendTrialDays)) && Number(extendTrialDays) > 0) {
+      const base = Math.max(Date.now(), tenant.planExpiresAt ? new Date(tenant.planExpiresAt).getTime() : 0);
+      const nextExpiry = new Date(base + Number(extendTrialDays) * 86400000);
+      tenant.planExpiresAt = nextExpiry;
+      tenant.trialEndsAt = nextExpiry;
+      tenant.subscriptionStatus = 'TRIALING';
+      changes.extendTrialDays = Number(extendTrialDays);
+    }
+
+    if (Array.isArray(enabledModules)) {
+      tenant.entitlements = tenant.entitlements || {};
+      tenant.entitlements.enabledModules = enabledModules.map((m) => String(m).trim()).filter(Boolean);
+      changes.enabledModulesCount = tenant.entitlements.enabledModules.length;
+    }
+
+    await tenant.save();
+
+    AuditLog.create({
+      action: 'SAAS_TENANT_UPDATED',
+      performedBy: req.userId,
+      tenantId: tenant._id,
+      details: { tenantName: tenant.name, changes },
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    return res.json({ success: true, tenant });
+  } catch (err) {
+    logger.error('SuperAdmin update tenant error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to update tenant' });
   }
 });
 

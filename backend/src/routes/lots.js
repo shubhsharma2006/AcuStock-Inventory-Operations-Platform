@@ -1,3 +1,5 @@
+const { scope } = require('../middleware/businessActions');
+const { requireModuleAccess } = require('../middleware/requireModuleAccess');
 const express = require('express');
 const mongoose = require('mongoose');
 const InventoryLot = require('../models/InventoryLot');
@@ -19,7 +21,7 @@ router.get('/', requireAuth, async (req, res) => {
     const { productId, status, nearExpiry, search } = req.query;
     const { page, limit } = normalizePaginationQuery(req.query);
 
-    const filter = { tenantId: req.tenantId };
+    const filter = { tenantId: req.tenantId, ...scope(req) };
 
     if (productId && mongoose.Types.ObjectId.isValid(productId)) {
       filter.productId = new mongoose.Types.ObjectId(productId);
@@ -81,7 +83,7 @@ router.get('/availability/:productId', requireAuth, validateObjectId, async (req
     const { productId } = req.params;
     const availability = await lotService.getLotAvailability({
       productId,
-      tenantId: req.tenantId
+      tenantId: req.tenantId, location: scope(req)
     });
 
     return res.json({
@@ -100,7 +102,7 @@ router.get('/availability/:productId', requireAuth, validateObjectId, async (req
  */
 router.get('/:id', requireAuth, validateObjectId, async (req, res) => {
   try {
-    const lot = await InventoryLot.findOne({ _id: req.params.id, tenantId: req.tenantId })
+    const lot = await InventoryLot.findOne({ _id: req.params.id, tenantId: req.tenantId, ...scope(req) })
       .populate('productId', 'name sku uom trackingMode category')
       .populate('supplierId', 'name companyName phone email')
       .populate('blockedBy', 'name email role')
@@ -142,14 +144,14 @@ router.get('/:id', requireAuth, validateObjectId, async (req, res) => {
  * POST /api/lots/:id/block
  * Administratively block a lot from being allocated
  */
-router.post('/:id/block', requireAuth, requireRole(['ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
+router.post('/:id/block', requireAuth, requireModuleAccess('lots', 'FULL_ACCESS', 'pharmacy.batch.manage'), requireRole(['ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
   try {
     const { reason } = req.body;
     const lot = await lotService.blockLot({
       lotId: req.params.id,
       reason,
       userId: req.user._id,
-      tenantId: req.tenantId
+      tenantId: req.tenantId, location: scope(req)
     });
 
     await logBusinessEvent({
@@ -178,12 +180,12 @@ router.post('/:id/block', requireAuth, requireRole(['ADMIN', 'MANAGER']), valida
  * POST /api/lots/:id/unblock
  * Unblock a blocked lot
  */
-router.post('/:id/unblock', requireAuth, requireRole(['ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
+router.post('/:id/unblock', requireAuth, requireModuleAccess('lots', 'FULL_ACCESS', 'pharmacy.batch.manage'), requireRole(['ADMIN', 'MANAGER']), validateObjectId, async (req, res) => {
   try {
     const lot = await lotService.unblockLot({
       lotId: req.params.id,
       userId: req.user._id,
-      tenantId: req.tenantId
+      tenantId: req.tenantId, location: scope(req)
     });
 
     await logBusinessEvent({

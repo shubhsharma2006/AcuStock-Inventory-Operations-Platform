@@ -44,19 +44,23 @@ const tenantSchema = new mongoose.Schema({
   stripeCustomerId:     { type: String, select: false },
   stripeSubscriptionId: { type: String, select: false },
   planExpiresAt:        Date,
+  trialEndsAt:          Date,
+  billingCycle:         { type: String, enum: ['MONTHLY', 'ANNUAL'], default: 'MONTHLY' },
   gracePeriodEndsAt:    Date,
   billingUpdatedAt:     Date,
   // Limits per plan
   limits: {
-    maxUsers:     { type: Number, default: 5 },
-    maxItems:     { type: Number, default: 100 },
-    maxStorage:   { type: Number, default: 1024 }, // MB
-    maxAiQueries: { type: Number, default: 50 },
-    maxOcrScans:  { type: Number, default: 10 }
+    maxUsers:      { type: Number, default: 5 },
+    maxItems:      { type: Number, default: 100 },
+    maxWarehouses: { type: Number, default: 1 },
+    maxStorage:    { type: Number, default: 1024 }, // MB
+    maxAiQueries:  { type: Number, default: 50 },
+    maxOcrScans:   { type: Number, default: 10 }
   },
   usage: {
     users:      { type: Number, default: 0, min: 0 },
     items:      { type: Number, default: 0, min: 0 },
+    warehouses: { type: Number, default: 0, min: 0 },
     companies:  { type: Number, default: 0, min: 0 },
     aiQueries:  { type: Number, default: 0, min: 0 },
     ocrScans:   { type: Number, default: 0, min: 0 }
@@ -80,7 +84,14 @@ const tenantSchema = new mongoose.Schema({
     trackingModuleEnabled: { type: Boolean, default: true },
     trackingEnabled:       { type: Boolean, default: true },
     trackingCarriers:      { type: [String], default: ['PORTER', 'DELHIVERY', 'DTDC', 'BLUEDART'] },
-    trackingPollInterval:  { type: Number, default: 15 }
+    trackingPollInterval:  { type: Number, default: 15 },
+    // Tunable Loss Prevention & Intelligence Thresholds
+    intelligenceThresholds: {
+      expiryReturnWindowDays: { type: Number, default: 60 },
+      deadStockWindowDays:    { type: Number, default: 45 },
+      supplierOverchargePct:  { type: Number, default: 5 },
+      excessDiscountPct:      { type: Number, default: 5 }
+    }
   },
   branding: {
     legalName:    { type: String, trim: true },
@@ -128,6 +139,26 @@ const tenantSchema = new mongoose.Schema({
     aiQueryUnitRate:  { type: Number, default: 0.02 }, // Rate per extra AI query
     ocrScanUnitRate:   { type: Number, default: 0.10 }, // Rate per extra OCR scan
     currency:         { type: String, default: 'USD' }
+  },
+
+  // ── Multi-Vertical Business Profile & Persisted Entitlements ──────────────
+  businessProfile: {
+    type: String,
+    enum: ['GENERAL_INVENTORY', 'PHARMACY_RETAIL', 'PHARMA_WHOLESALE', 'PHARMACY_HYBRID'],
+    default: 'GENERAL_INVENTORY',
+    index: true
+  },
+  entitlements: {
+    enabledModules: [{ type: String, trim: true }],
+    capabilities: { type: Map, of: Boolean, default: {} },
+    moduleLabels: { type: Map, of: String, default: {} }
+  },
+  complianceProfile: {
+    drugLicenseNo: { type: String, trim: true, default: '' },
+    drugLicenseExpiry: Date,
+    wholesaleLicenseNo: { type: String, trim: true, default: '' },
+    pharmacistName: { type: String, trim: true, default: '' },
+    retailLicenseType: { type: String, trim: true, default: '' }
   },
 
   ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }

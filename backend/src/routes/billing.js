@@ -108,10 +108,12 @@ router.get('/status', requireAuth, requireTenantId, async (req, res) => {
         id: tenant._id,
         name: tenant.name,
         plan: tenant.plan || 'free',
-        planName: plan?.name || 'Free Tier',
+        planName: plan?.name || 'Free Sandbox',
+        billingCycle: tenant.billingCycle || 'MONTHLY',
         subscriptionStatus: tenant.subscriptionStatus || 'TRIALING',
         status: tenant.status || 'ACTIVE',
         planExpiresAt: tenant.planExpiresAt,
+        trialEndsAt: tenant.trialEndsAt || tenant.planExpiresAt,
         limits: tenant.limits,
         usage: tenant.usage
       },
@@ -147,17 +149,20 @@ router.get('/usage', requireAuth, requireTenantId, async (req, res) => {
       StockReservation.countDocuments({ tenantId, status: 'ACTIVE' })
     ]);
 
-    const maxUsers = limits.maxUsers || 10;
-    const maxItems = limits.maxItems || 500;
+    const maxUsers = limits.maxUsers ?? 5;
+    const maxItems = limits.maxItems ?? 100;
+    const maxWarehouses = limits.maxWarehouses ?? 1;
     const maxStorage = limits.maxStorage || 500; // in MB
     const currentStorage = tenant.usage?.storage || 0;
 
-    const usersPct = Math.min(100, Math.round((activeUsers / maxUsers) * 100));
-    const itemsPct = Math.min(100, Math.round((totalItems / maxItems) * 100));
-    const storagePct = Math.min(100, Math.round((currentStorage / maxStorage) * 100));
+    const pct = (cur, max) => (max === -1 ? 0 : Math.min(100, Math.round((cur / Math.max(1, max)) * 100)));
+    const usersPct = pct(activeUsers, maxUsers);
+    const itemsPct = pct(totalItems, maxItems);
+    const warehousesPct = pct(activeWarehouses, maxWarehouses);
+    const storagePct = pct(currentStorage, maxStorage);
 
-    const isNearLimit = usersPct >= 80 || itemsPct >= 80 || storagePct >= 80;
-    const isExceeded = usersPct >= 100 || itemsPct >= 100 || storagePct >= 100;
+    const isNearLimit = usersPct >= 80 || itemsPct >= 80 || warehousesPct >= 80 || storagePct >= 80;
+    const isExceeded = usersPct >= 100 || itemsPct >= 100 || warehousesPct >= 100 || storagePct >= 100;
 
     return res.json({
       success: true,
@@ -177,6 +182,12 @@ router.get('/usage', requireAuth, requireTenantId, async (req, res) => {
           max: maxItems,
           percent: itemsPct,
           status: itemsPct >= 100 ? 'EXCEEDED' : itemsPct >= 80 ? 'WARNING' : 'HEALTHY'
+        },
+        warehouses: {
+          current: activeWarehouses,
+          max: maxWarehouses,
+          percent: warehousesPct,
+          status: warehousesPct >= 100 ? 'EXCEEDED' : warehousesPct >= 80 ? 'WARNING' : 'HEALTHY'
         },
         storage: {
           currentMb: currentStorage,
@@ -202,7 +213,7 @@ router.get('/usage', requireAuth, requireTenantId, async (req, res) => {
  */
 router.post('/checkout', checkoutLimiter, requireAuth, requireTenantId, requireRole(['ADMIN', 'SUPER_ADMIN']), async (req, res) => {
   try {
-    const { planId, currency = 'INR', gateway } = req.body;
+    const { planId, currency = 'INR', billingCycle = 'MONTHLY', gateway } = req.body;
 
     if (!planId) {
       return res.status(400).json({ success: false, error: 'planId is required' });
@@ -227,6 +238,7 @@ router.post('/checkout', checkoutLimiter, requireAuth, requireTenantId, requireR
       tenantId,
       planId,
       currency,
+      billingCycle,
       requestedGateway: gateway,
       customer: {
         id: req.user._id,
@@ -288,6 +300,7 @@ router.post('/verify', verifyLimiter, requireAuth, requireTenantId, requireRole(
     }
 
     const result = await paymentService.verifyClientPayment({
+      tenantId: req.tenantId,
       transactionId,
       orderId,
       paymentId,

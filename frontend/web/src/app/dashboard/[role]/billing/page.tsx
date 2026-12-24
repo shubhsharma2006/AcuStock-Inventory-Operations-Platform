@@ -12,6 +12,10 @@ type Plan = {
     INR: number;
     USD: number;
   };
+  annualPrice?: {
+    INR: number;
+    USD: number;
+  };
   priceMinor: {
     INR: number;
     USD: number;
@@ -19,6 +23,7 @@ type Plan = {
   limits: {
     maxUsers: number;
     maxItems: number;
+    maxWarehouses?: number;
     maxStorage: number;
   };
   features: string[];
@@ -31,17 +36,21 @@ type BillingStatus = {
     name: string;
     plan: string;
     planName: string;
+    billingCycle?: "MONTHLY" | "ANNUAL";
     subscriptionStatus: string;
     status: string;
     planExpiresAt?: string;
+    trialEndsAt?: string;
     limits: {
       maxUsers: number;
       maxItems: number;
+      maxWarehouses?: number;
       maxStorage: number;
     };
     usage?: {
       users?: number;
       items?: number;
+      warehouses?: number;
       companies?: number;
     };
   } | null;
@@ -80,6 +89,7 @@ type CheckoutResponse = {
 export default function BillingPage() {
   const queryClient = useQueryClient();
   const [currency, setCurrency] = useState<"INR" | "USD">("INR");
+  const [billingCycle, setBillingCycle] = useState<"MONTHLY" | "ANNUAL">("MONTHLY");
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [checkoutData, setCheckoutData] = useState<CheckoutResponse | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -183,6 +193,7 @@ export default function BillingPage() {
         body: JSON.stringify({
           planId,
           currency,
+          billingCycle,
         }),
       }),
     onSuccess: (data) => {
@@ -434,7 +445,9 @@ export default function BillingPage() {
               </span>
             </div>
             <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-              <span>Warehouses: <strong className="text-white">{metrics?.activeWarehouses ?? 1}</strong></span>
+              <span>
+                Warehouses: <strong className="text-white">{metrics?.activeWarehouses ?? 1} / {(tenant?.limits?.maxWarehouses ?? 1) === -1 ? "∞" : (tenant?.limits?.maxWarehouses ?? 1)}</strong>
+              </span>
               <span>Stock Holds: <strong className="text-amber-400">{metrics?.activeReservations ?? 0} active</strong></span>
             </div>
           </div>
@@ -568,27 +581,53 @@ export default function BillingPage() {
 
       {/* Available Plans Grid */}
       <div className="space-y-4">
-        <div>
-          <h2 className="text-lg font-bold text-white">Available Organization Tiers</h2>
-          <p className="text-xs text-slate-400">Select an operational tier to scale capacity and compliance policies.</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-white">Available Organization Tiers</h2>
+            <p className="text-xs text-slate-400">Select an operational tier to scale capacity and compliance policies.</p>
+          </div>
+          <div className="inline-flex rounded-xl border border-white/10 bg-slate-900/60 p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setBillingCycle("MONTHLY")}
+              className={`rounded-lg px-3 py-1 font-semibold transition ${
+                billingCycle === "MONTHLY" ? "bg-amber-400 text-slate-950" : "text-slate-300 hover:text-white"
+              }`}
+            >
+              Monthly
+            </button>
+            <button
+              type="button"
+              onClick={() => setBillingCycle("ANNUAL")}
+              className={`rounded-lg px-3 py-1 font-semibold transition ${
+                billingCycle === "ANNUAL" ? "bg-amber-400 text-slate-950" : "text-slate-300 hover:text-white"
+              }`}
+            >
+              Annual (2 months free)
+            </button>
+          </div>
         </div>
 
         {loadingPlans ? (
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-            {[1, 2, 3].map((i) => (
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-4">
+            {[1, 2, 3, 4].map((i) => (
               <div key={i} className="h-96 rounded-3xl border border-white/10 bg-slate-900/40 animate-pulse" />
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-3 items-stretch">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-4 items-stretch">
             {plans.map((plan) => {
-              const isPopular = plan.id === "starter";
+              const isPopular = plan.id === "professional";
               const isFree = plan.id === "free";
-              const isCurrent = tenant?.plan === plan.id;
+              const isCurrent = tenant?.plan === plan.id && tenant?.subscriptionStatus === "ACTIVE";
+              const rawPrice =
+                billingCycle === "ANNUAL" && plan.annualPrice
+                  ? plan.annualPrice[currency]
+                  : plan.price[currency];
               const price =
                 currency === "INR"
-                  ? `₹${plan.price.INR.toLocaleString()}`
-                  : `$${plan.price.USD}`;
+                  ? `₹${rawPrice.toLocaleString()}`
+                  : `$${rawPrice}`;
 
               return (
                 <div
@@ -611,7 +650,7 @@ export default function BillingPage() {
 
                     <div className="mt-5 flex items-baseline gap-1.5 border-b border-white/10 pb-5">
                       <span className="text-3xl font-black text-white">{price}</span>
-                      <span className="text-xs text-slate-400">/ month</span>
+                      <span className="text-xs text-slate-400">/ {billingCycle === "ANNUAL" ? "year" : "month"}</span>
                     </div>
 
                     <ul className="mt-5 space-y-2.5 text-xs text-slate-300">

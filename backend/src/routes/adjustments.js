@@ -1,3 +1,5 @@
+const { scope, branches, requireBranch } = require('../middleware/businessActions');
+const { requireModuleAccess } = require('../middleware/requireModuleAccess');
 const express = require('express');
 const mongoose = require('mongoose');
 const InventoryAdjustment = require('../models/InventoryAdjustment');
@@ -38,13 +40,15 @@ router.get('/reason-codes', requireAuth, (req, res) => {
  * GET /api/adjustments
  * List adjustments with status, warehouseId, and date filtering
  */
-router.get('/', requireAuth, async (req, res) => {
+router.get('/', requireAuth, requireModuleAccess('adjustments', 'READ_ONLY'), async (req, res) => {
   try {
     const { status, warehouseId, type, page = 1, limit = 25 } = req.query;
     const filter = { tenantId: req.tenantId };
 
     if (status) filter.status = status.toUpperCase();
+    if (warehouseId && branches(req).length && !branches(req).some(id => String(id) === warehouseId)) return res.sendStatus(403);
     if (warehouseId) filter.warehouseId = warehouseId;
+    else Object.assign(filter, scope(req));
     if (type) filter.type = type.toUpperCase();
 
     const pageNum = Math.max(1, parseInt(page, 10));
@@ -81,9 +85,9 @@ router.get('/', requireAuth, async (req, res) => {
  * GET /api/adjustments/:id
  * Retrieve specific adjustment details
  */
-router.get('/:id', requireAuth, validateObjectId('id'), async (req, res) => {
+router.get('/:id', requireAuth, requireModuleAccess('adjustments', 'READ_ONLY'), validateObjectId('id'), async (req, res) => {
   try {
-    const adjustment = await InventoryAdjustment.findOne({
+    const adjustment = await InventoryAdjustment.findOne({ ...scope(req),
       _id: req.params.id,
       tenantId: req.tenantId
     })
@@ -110,7 +114,7 @@ router.get('/:id', requireAuth, validateObjectId('id'), async (req, res) => {
  * POST /api/adjustments
  * Create a new adjustment (DRAFT or PENDING_APPROVAL)
  */
-router.post('/', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), async (req, res) => {
+router.post('/', requireAuth, requireModuleAccess('adjustments', 'FULL_ACCESS', 'inventory.adjustment.create'), requireBranch('warehouseId'), requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const {
       warehouseId,
@@ -211,9 +215,9 @@ router.post('/', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), 
  * POST /api/adjustments/:id/submit
  * Transition DRAFT -> PENDING_APPROVAL
  */
-router.post('/:id/submit', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId('id'), async (req, res) => {
+router.post('/:id/submit', requireAuth, requireModuleAccess('adjustments', 'FULL_ACCESS', 'inventory.adjustment.create'), requireRole(['ADMIN', 'SUPER_ADMIN', 'MANAGER']), validateObjectId('id'), async (req, res) => {
   try {
-    const adjustment = await InventoryAdjustment.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    const adjustment = await InventoryAdjustment.findOne({ ...scope(req), _id: req.params.id, tenantId: req.tenantId });
     if (!adjustment) {
       return res.status(404).json({ success: false, message: 'Adjustment not found' });
     }
@@ -243,64 +247,64 @@ router.post('/:id/submit', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN', 'MA
  * POST /api/adjustments/:id/approve
  * Approves adjustment and posts inventory ledger transactions to StockLedger
  */
-router.post('/:id/approve', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), validateObjectId('id'), async (req, res) => {
+router.post('/:id/approve', requireAuth, requireModuleAccess('adjustments', 'FULL_ACCESS', 'inventory.adjustment.approve'), requireRole(['ADMIN', 'SUPER_ADMIN']), validateObjectId('id'), async (req, res) => {
   try {
-    const adjustment = await InventoryAdjustment.findOne({
-      _id: req.params.id,
-      tenantId: req.tenantId
+    const { adjustment, ledgerEntries } = await mongoose.connection.transaction(async session => {
+      const adjustment = await InventoryAdjustment.findOne({ ...scope(req),
+        _id: req.params.id,
+        tenantId: req.tenantId
+      }).session(session);
+      if (!adjustment) throw Object.assign(new Error('Adjustment not found'), {statusCode:404});
+      if (String(adjustment.createdBy) === String(req.userId)) {
+        throw Object.assign(new Error('An independent approver is required'), {statusCode:403});
+      }
+      if (adjustment.status !== 'PENDING_APPROVAL') {
+        throw Object.assign(new Error('Submit the adjustment for review first'), {statusCode:409});
+      }
+
+      // Post to StockLedger for each item
+      const ledgerEntries = [];
+      for (const item of adjustment.items) {
+        const isPositive = item.adjustmentQty > 0;
+        const ledgerType = isPositive ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT';
+        const absQty = Math.abs(item.adjustmentQty);
+
+        const [entry] = await StockLedger.create([{
+          productId: item.productId,
+          warehouseId: adjustment.warehouseId,
+          locationId: item.locationId || undefined,
+          type: ledgerType,
+          adjustmentReason: item.reasonNotes || `${adjustment.type}: ${item.reasonCode}`,
+          reasonCode: item.reasonCode,
+          quantity: absQty,
+          serialNumbers: item.serialNumbers || [],
+          lotAllocations: item.lotId ? [{
+            lotId: item.lotId,
+            quantity: absQty
+          }] : [],
+          tenantId: req.tenantId,
+          createdBy: req.userId,
+          role: req.user?.role || 'ADMIN'
+        }], {session});
+
+        ledgerEntries.push(entry);
+      }
+
+      adjustment.status = 'POSTED';
+      adjustment.approvedBy = req.userId;
+      adjustment.approvedAt = new Date();
+      adjustment.postedToLedgerAt = new Date();
+      await adjustment.save({session});
+
+      return { adjustment, ledgerEntries };
     });
-
-    if (!adjustment) {
-      return res.status(404).json({ success: false, message: 'Adjustment not found' });
-    }
-
-    if (!['DRAFT', 'PENDING_APPROVAL'].includes(adjustment.status)) {
-      return res.status(400).json({
-        success: false,
-        message: `Adjustment is already ${adjustment.status}. Cannot approve.`
-      });
-    }
-
-    // Post to StockLedger for each item
-    const ledgerEntries = [];
-    for (const item of adjustment.items) {
-      const isPositive = item.adjustmentQty > 0;
-      const ledgerType = isPositive ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT';
-      const absQty = Math.abs(item.adjustmentQty);
-
-      const entry = await StockLedger.create({
-        productId: item.productId,
-        warehouseId: adjustment.warehouseId,
-        locationId: item.locationId || undefined,
-        type: ledgerType,
-        adjustmentReason: item.reasonNotes || `${adjustment.type}: ${item.reasonCode}`,
-        reasonCode: item.reasonCode,
-        quantity: absQty,
-        serialNumbers: item.serialNumbers || [],
-        lotAllocations: item.lotId ? [{
-          lotId: item.lotId,
-          quantity: absQty
-        }] : [],
-        tenantId: req.tenantId,
-        createdBy: req.userId,
-        role: req.user?.role || 'ADMIN'
-      });
-
-      ledgerEntries.push(entry);
-    }
-
-    adjustment.status = 'POSTED';
-    adjustment.approvedBy = req.userId;
-    adjustment.approvedAt = new Date();
-    adjustment.postedToLedgerAt = new Date();
-    await adjustment.save();
 
     await logBusinessEvent({
       req,
       action: 'INVENTORY_ADJUSTMENT_APPROVED_AND_POSTED',
       entityType: 'InventoryAdjustment',
       entityId: adjustment._id,
-      severity: 'HIGH',
+      severity: 'WARNING',
       details: {
         adjustmentNumber: adjustment.adjustmentNumber,
         ledgerEntriesCreated: ledgerEntries.length,
@@ -315,7 +319,7 @@ router.post('/:id/approve', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), 
       ledgerEntriesCount: ledgerEntries.length
     });
   } catch (error) {
-    logger.error('Error approving adjustment', { error: error.message });
+    if ([403,404,409].includes(error.statusCode)) return res.status(error.statusCode).json({error:error.message});
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -324,14 +328,14 @@ router.post('/:id/approve', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), 
  * POST /api/adjustments/:id/reject
  * Reject an adjustment with a reason
  */
-router.post('/:id/reject', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), validateObjectId('id'), async (req, res) => {
+router.post('/:id/reject', requireAuth, requireModuleAccess('adjustments', 'FULL_ACCESS', 'inventory.adjustment.approve'), requireRole(['ADMIN', 'SUPER_ADMIN']), validateObjectId('id'), async (req, res) => {
   try {
     const { reason } = req.body;
     if (!reason || !reason.trim()) {
       return res.status(400).json({ success: false, message: 'Rejection reason is required.' });
     }
 
-    const adjustment = await InventoryAdjustment.findOne({
+    const adjustment = await InventoryAdjustment.findOne({ ...scope(req),
       _id: req.params.id,
       tenantId: req.tenantId
     });
@@ -340,6 +344,7 @@ router.post('/:id/reject', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), v
       return res.status(404).json({ success: false, message: 'Adjustment not found' });
     }
 
+    if (String(adjustment.createdBy) === String(req.userId)) return res.status(403).json({error:'Independent review required.'});
     if (adjustment.status === 'POSTED') {
       return res.status(400).json({ success: false, message: 'Cannot reject an adjustment that has already been posted to the ledger.' });
     }
@@ -348,7 +353,10 @@ router.post('/:id/reject', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), v
     adjustment.rejectionReason = reason.trim();
     adjustment.rejectedBy = req.userId;
     adjustment.rejectedAt = new Date();
-    await adjustment.save();
+    const rejected = await InventoryAdjustment.updateOne({
+      _id:adjustment._id,tenantId:req.tenantId,status:{$in:['DRAFT','PENDING_APPROVAL']},
+    },{$set:{status:'REJECTED',rejectionReason:adjustment.rejectionReason,rejectedBy:req.userId,rejectedAt:adjustment.rejectedAt}});
+    if (!rejected.modifiedCount) return res.status(409).json({error:'Adjustment already reviewed.'});
 
     await logBusinessEvent({
       req,

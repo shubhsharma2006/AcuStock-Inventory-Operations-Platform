@@ -42,7 +42,7 @@ const logger = winston.createLogger({
     : winston.format.combine(
         winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
         winston.format.colorize(),
-        winston.format.printf(({ timestamp, level, message }) => `${timestamp} ${level}: ${message}`)
+        winston.format.printf(({ timestamp, level, message, requestId }) => `${timestamp} ${level}: ${message}${requestId ? " ref=" + requestId : ""}`)
       ),
   transports
 });

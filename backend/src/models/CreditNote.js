@@ -64,7 +64,23 @@ const creditNoteItemSchema = new mongoose.Schema({
   total: {
     type: Number,
     required: true
-  }
+  },
+  // Pharmacy traceability & exact integer paise fields
+  lotId: { type: mongoose.Schema.Types.ObjectId, ref: 'InventoryLot', default: null },
+  batchNumber: { type: String, trim: true, uppercase: true, default: '' },
+  dispenseMode: { type: String, enum: ['BOX', 'PACK', 'LOOSE', 'STANDARD'], default: 'STANDARD' },
+  baseUnitsReturned: { type: Number, default: 0, min: 0 },
+  disposition: {
+    type: String,
+    enum: ['RESTOCK', 'QUARANTINE', 'SCRAP', 'RETURN_TO_VENDOR', 'STANDARD'],
+    default: 'STANDARD'
+  },
+  taxablePaise: { type: Number, default: 0, min: 0 },
+  cgstPaise: { type: Number, default: 0, min: 0 },
+  sgstPaise: { type: Number, default: 0, min: 0 },
+  igstPaise: { type: Number, default: 0, min: 0 },
+  costReversalPaise: { type: Number, default: 0, min: 0 },
+  refundPaise: { type: Number, default: 0, min: 0 }
 });
 
 const creditNoteSchema = new mongoose.Schema({
@@ -72,6 +88,12 @@ const creditNoteSchema = new mongoose.Schema({
     type: String,
     required: true,
     trim: true
+  },
+  returnChannel: {
+    type: String,
+    enum: ['COUNTER', 'TRADE'],
+    default: 'TRADE',
+    index: true
   },
   rmaId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -95,7 +117,7 @@ const creditNoteSchema = new mongoose.Schema({
   companyId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Company',
-    required: true,
+    required: function () { return this.returnChannel !== 'COUNTER'; },
     index: true
   },
   creditNoteDate: {
@@ -132,6 +154,39 @@ const creditNoteSchema = new mongoose.Schema({
     enum: ['ISSUED', 'ALLOCATED', 'REFUNDED', 'VOID'],
     default: 'ISSUED',
     index: true
+  },
+  // Decoupled refund payout tracking (issuing CreditNote !== completing cash payout)
+  appliedToDuePaise: { type: Number, min: 0 },
+  payoutPaise: { type: Number, min: 0 },
+  refundStatus: {
+    type: String,
+    enum: ['PENDING_PAYOUT', 'REFUNDED', 'APPLIED_TO_CREDIT'],
+    default: 'PENDING_PAYOUT',
+    index: true
+  },
+  refundMethod: {
+    type: String,
+    enum: ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER', 'STORE_CREDIT', 'NONE'],
+    default: 'NONE'
+  },
+  refundPaidAt: {
+    type: Date,
+    default: null
+  },
+  refundShiftId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'CashShift',
+    default: null
+  },
+  totalsPaise: {
+    taxablePaise: { type: Number, default: 0 },
+    cgstPaise: { type: Number, default: 0 },
+    sgstPaise: { type: Number, default: 0 },
+    igstPaise: { type: Number, default: 0 },
+    totalTaxPaise: { type: Number, default: 0 },
+    grandTotalPaise: { type: Number, default: 0 },
+    costReversalPaise: { type: Number, default: 0 },
+    wasteLossPaise: { type: Number, default: 0 }
   },
   allocatedToInvoiceId: {
     type: mongoose.Schema.Types.ObjectId,

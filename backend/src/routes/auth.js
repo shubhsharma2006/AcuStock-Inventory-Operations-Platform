@@ -1,3 +1,5 @@
+const mongoose = require('mongoose');
+const { workspaceUser } = require('../utils/workspace');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -117,22 +119,21 @@ async function notifyPasswordChange(targetUser, changedBy, changedByUser) {
 }
 
 // Function to generate Access JWT (short-lived)
-const createAccessToken = (_id, tokenVersion = 0) => {
-  return jwt.sign({ _id, tokenVersion, type: 'access' }, process.env.JWT_SECRET, {
+const createAccessToken = (_id, tokenVersion = 0, tenantId) => {
+  return jwt.sign({ _id, tokenVersion, tenantId, type: 'access' }, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRE || '15m'
   });
 };
 
 // Function to generate Refresh JWT (long-lived)
-const createRefreshToken = (_id, tokenVersion = 0, remember = false) => {
+const createRefreshToken = (_id, tokenVersion = 0, remember = false, tenantId) => {
   const secret = process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET;
-  return jwt.sign({ _id, tokenVersion, type: 'refresh' }, secret, {
+  return jwt.sign({ _id, tokenVersion, tenantId, type: 'refresh' }, secret, {
     expiresIn: remember ? '30d' : '7d'
   });
 };
 
-// Legacy compatibility
-const createToken = createAccessToken;
+const { issuePasswordChangeSession } = require('../utils/passwordChangeSession');
 
 // Cookie options for production security
 const getCookieOptions = (remember = false, isRefresh = false) => {
@@ -290,7 +291,7 @@ router.post('/login', validateRequest(schemas.login), async (req, res) => {
     await user.resetLoginAttempts();
 
     // Check if password reset is required
-    if (user.forcePasswordReset) {
+    if (user.forcePasswordReset && !user.twoFactorEnabled) {
       await AuditLog.logEvent({
         action: 'LOGIN_BLOCKED_FORCE_RESET',
         targetUser: user._id,
@@ -301,22 +302,7 @@ router.post('/login', validateRequest(schemas.login), async (req, res) => {
         severity: 'INFO'
       });
       
-      // Generate temporary token for password reset only
-      const tempToken = createToken(user._id, user.tokenVersion);
-      res.cookie('authToken', tempToken, getCookieOptions(false));
-      
-      return res.status(200).json({
-        message: 'Password reset required. Please change your password.',
-        code: 'FORCE_PASSWORD_RESET',
-        forcePasswordReset: true,
-        user: {
-          id: user._id,
-          name: user.name,
-          email: user.email,
-          phone: user.phone,
-          role: user.role,
-        }
-      });
+      return issuePasswordChangeSession(user, res);
     }
 
     // Check if Two-Factor Authentication (2FA) is enabled
@@ -386,7 +372,7 @@ router.post('/login', validateRequest(schemas.login), async (req, res) => {
 // POST /api/auth/refresh - Refresh access token using refresh token
 router.post('/refresh', async (req, res) => {
   try {
-    const refreshToken = (req.cookies && req.cookies.refreshToken) || req.body.refreshToken;
+    const refreshToken = (req.cookies && req.cookies.refreshToken) || req.body?.refreshToken;
 
     if (!refreshToken) {
       return res.status(401).json({ message: 'Refresh token missing', code: 'NO_REFRESH_TOKEN' });
@@ -400,7 +386,8 @@ router.post('/refresh', async (req, res) => {
       return res.status(401).json({ message: 'Invalid or expired refresh token', code: 'INVALID_REFRESH_TOKEN' });
     }
 
-    const user = await User.findById(decoded._id || decoded.id).select('_id name email phone role isActive tokenVersion');
+    if (decoded.type !== 'refresh') return res.status(401).json({ message: 'Refresh token required' });
+    const user = await User.findById(decoded._id || decoded.id).select('_id name email phone role isActive tokenVersion forcePasswordReset tenantId employmentStatus');
     if (!user) {
       return res.status(401).json({ message: 'User not found', code: 'USER_NOT_FOUND' });
     }
@@ -413,9 +400,15 @@ router.post('/refresh', async (req, res) => {
       return res.status(401).json({ message: 'Session invalidated. Please log in again.', code: 'TOKEN_INVALIDATED' });
     }
 
-    // Issue new access token + rotated refresh token
-    const newAccessToken = createAccessToken(user._id, user.tokenVersion || 0);
-    const newRefreshToken = createRefreshToken(user._id, user.tokenVersion || 0);
+    if (user.forcePasswordReset) return res.status(403).json({ code: 'FORCE_PASSWORD_RESET' });
+
+    const active = await workspaceUser(user, decoded.tenantId);
+    if (!active || user.employmentStatus === 'TERMINATED') return res.sendStatus(401);
+    if (decoded.tenantId && !await require('../models/Tenant').exists({
+      _id: active.tenantId, isActive: true, status: { $nin: ['SUSPENDED','CANCELED'] },
+    })) return res.sendStatus(403);
+    const newAccessToken = createAccessToken(user._id, user.tokenVersion, decoded.tenantId);
+    const newRefreshToken = createRefreshToken(user._id, user.tokenVersion, false, decoded.tenantId);
 
     res.cookie('authToken', newAccessToken, getCookieOptions(false, false));
     res.cookie('refreshToken', newRefreshToken, getCookieOptions(false, true));
@@ -429,7 +422,7 @@ router.post('/refresh', async (req, res) => {
         name: user.name,
         email: user.email,
         phone: user.phone,
-        role: user.role
+        role: active.role, tenantId: active.tenantId
       }
     });
   } catch (error) {
@@ -450,7 +443,7 @@ router.get('/me', requireAuth, async (req, res) => {
       name: user.name,
       email: user.email,
       phone: user.phone,
-      role: user.role,
+      role: req.userRole, tenantId: req.tenantId,
       isActive: user.isActive,
       employmentStatus: user.employmentStatus || (user.isActive ? 'ACTIVE' : 'SUSPENDED'),
       isImpersonated: Boolean(req.isImpersonated),
@@ -1436,6 +1429,87 @@ router.post('/sso/callback/:tenantSlug', async (req, res) => {
       });
     }
     res.status(400).send(`SAML Authentication Error: ${error.message}`);
+  }
+});
+
+// GET /api/auth/workspaces — List all businesses an owner/user can switch into
+router.get('/workspaces', requireAuth, async (req, res) => {
+  try {
+    const UserTenantMembership = require('../models/UserTenantMembership');
+    const Tenant = require('../models/Tenant');
+    const memberships = await UserTenantMembership.find({
+      userId: req.user._id,
+      isActive: true
+    }).populate('tenantId', 'name slug businessProfile plan status').lean();
+
+    const workspaces = memberships
+      .filter((m) => m.tenantId)
+      .map((m) => ({
+        tenantId: m.tenantId._id,
+        name: m.tenantId.name,
+        slug: m.tenantId.slug,
+        businessProfile: m.tenantId.businessProfile || 'GENERAL_INVENTORY',
+        role: m.role,
+        isCurrent: String(m.tenantId._id) === String(req.tenantId),
+      }));
+
+    if (req.primaryTenantId && !workspaces.some(w => String(w.tenantId) === String(req.primaryTenantId))) {
+      const currentTenant = await Tenant.findById(req.primaryTenantId).select('name slug businessProfile').lean();
+      if (currentTenant) {
+        workspaces.push({
+          tenantId: currentTenant._id,
+          name: currentTenant.name,
+          slug: currentTenant.slug,
+          businessProfile: currentTenant.businessProfile || 'GENERAL_INVENTORY',
+          role: req.primaryRole,
+          isCurrent: String(req.tenantId) === String(req.primaryTenantId),
+        });
+      }
+    }
+
+    return res.json({ success: true, workspaces });
+  } catch (error) {
+    logger.error('List workspaces error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load workspaces' });
+  }
+});
+
+// POST /api/auth/switch-workspace — Switch active business tenant for multi-business owners
+router.post('/switch-workspace', requireAuth, async (req, res) => {
+  try {
+    const { tenantId } = req.body || {};
+    if (!tenantId || !mongoose.Types.ObjectId.isValid(tenantId)) {
+      return res.status(400).json({ success: false, message: 'Valid tenantId is required' });
+    }
+
+    if (req.isImpersonated) return res.sendStatus(403);
+    const account = await User.findById(req.userId).select('_id tenantId role tokenVersion');
+    const active = account && await workspaceUser(account, tenantId);
+    if (!active) return res.status(403).json({ success: false, message: 'Access denied to target workspace' });
+    const targetTenant = await require('../models/Tenant').findOne({
+      _id: tenantId, isActive: true, status: { $nin: ['SUSPENDED','CANCELED'] },
+    }).select('name slug businessProfile').lean();
+    if (!targetTenant) return res.sendStatus(404);
+    const activeRole = active.role;
+    const accessToken = createAccessToken(account._id, account.tokenVersion, tenantId);
+    const refreshToken = createRefreshToken(account._id, account.tokenVersion, false, tenantId);
+    res.cookie('authToken', accessToken, getCookieOptions());
+    res.cookie('refreshToken', refreshToken, getCookieOptions(false, true));
+
+    return res.json({
+      success: true,
+      workspace: {
+        tenantId: targetTenant._id,
+        name: targetTenant.name,
+        slug: targetTenant.slug,
+        businessProfile: targetTenant.businessProfile || 'GENERAL_INVENTORY',
+        role: activeRole
+      },
+      accessToken
+    });
+  } catch (error) {
+    logger.error('Switch workspace error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to switch workspace' });
   }
 });
 

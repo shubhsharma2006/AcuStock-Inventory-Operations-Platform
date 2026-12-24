@@ -68,6 +68,9 @@ const crmActivitySchema = new mongoose.Schema({
 }, { _id: true });
 
 const crmDealSchema = new mongoose.Schema({
+  warehouseId: {type:mongoose.Schema.Types.ObjectId, ref:'Warehouse', index:true},
+  quoteApprovedBy: mongoose.Schema.Types.ObjectId,
+  quoteApprovedAt: Date,
   dealNumber: {
     type: String,
     required: true,

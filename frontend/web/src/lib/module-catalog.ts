@@ -47,13 +47,13 @@ export const SYSTEM_SECTIONS: SectionDefinition[] = [
     id: 'STOCK_CONTROL',
     label: 'Stock Control & Audit',
     description: 'Reorder alerts, adjustments, cycle count audits, soft reservations, and stock ledgers',
-    moduleIds: ['reorder-hub', 'adjustments', 'cycle-counts', 'reconciliation', 'reservations', 'stock-ledger', 'remaining-stock', 'serials', 'warranty'],
+    moduleIds: ['reorder-hub', 'adjustments', 'cycle-counts', 'reconciliation', 'reservations', 'stock-ledger', 'remaining-stock', 'serials', 'warranty', 'schedule-h1-register'],
   },
   {
     id: 'CRM_SALES',
     label: 'CRM & Sales Pipeline',
     description: 'Deals, quotations, sales orders, tax invoices, shipments, and customer returns',
-    moduleIds: ['crm', 'sales-orders', 'invoices', 'shipments', 'fleet-tracking', 'rma'],
+    moduleIds: ['crm', 'counter-billing', 'trade-orders', 'sales-orders', 'invoices', 'shipments', 'fleet-tracking', 'rma'],
   },
   {
     id: 'PROCUREMENT_MFG',

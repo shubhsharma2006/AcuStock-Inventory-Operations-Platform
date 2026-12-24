@@ -1,3 +1,4 @@
+const { catalog } = require('../core/permissions/pos');
 /**
  * Super Admin Module & Section Governance API
  * ─────────────────────────────────────────────────────────────
@@ -60,6 +61,7 @@ router.get('/matrix', async (req, res) => {
 
     rolePermissions.forEach((p) => {
       if (rolesMap[p.role]) {
+        rolesMap[p.role].deniedPosActions = p.deniedPosActions || [];
         rolesMap[p.role].moduleAccess = Object.fromEntries(p.moduleAccess || new Map());
         rolesMap[p.role].disabledSections = p.disabledSections || [];
         rolesMap[p.role].maskFinancials = !!p.maskFinancials;
@@ -89,6 +91,7 @@ router.get('/matrix', async (req, res) => {
       modules: MODULE_REGISTRY,
       personas: ENTERPRISE_PERSONAS,
       roles: rolesMap,
+      posActions: catalog,
       userOverrides,
       users,
     });
@@ -103,65 +106,76 @@ router.get('/matrix', async (req, res) => {
  */
 router.patch('/role-policy', async (req, res) => {
   try {
-    const { role, moduleAccess, disabledSections, maskFinancials, disableExport, reason } = req.body;
+    const { role, deniedPosActions, moduleAccess, disabledSections, maskFinancials, disableExport, reason } = req.body;
 
     if (!['ADMIN', 'MANAGER', 'USER'].includes(role)) {
       return res.status(400).json({ success: false, error: 'Invalid role specified' });
     }
 
-    let perm = await Permission.findOne({ tenantId: req.tenantId, role });
-    if (!perm) {
-      perm = new Permission({ tenantId: req.tenantId, role });
-    }
-
-    // Capture state for snapshot before mutating
-    const previousState = {
-      role,
-      moduleAccess: Object.fromEntries(perm.moduleAccess || new Map()),
-      disabledSections: perm.disabledSections || [],
-      maskFinancials: !!perm.maskFinancials,
-      disableExport: !!perm.disableExport,
-    };
-
-    if (moduleAccess && typeof moduleAccess === 'object') {
-      const currentMap = perm.moduleAccess || new Map();
-      for (const [modId, level] of Object.entries(moduleAccess)) {
-        if (['HIDDEN', 'READ_ONLY', 'FULL_ACCESS'].includes(level)) {
-          currentMap.set(modId, level);
-        }
+    if (deniedPosActions !== undefined) {
+      if (!Array.isArray(deniedPosActions) || deniedPosActions.some(key => !catalog.some(item => item.key === key))) {
+        return res.status(400).json({ success: false, error: 'Unknown POS restriction' });
       }
-      perm.moduleAccess = currentMap;
     }
 
-    if (Array.isArray(disabledSections)) {
-      perm.disabledSections = disabledSections;
-    }
+    const { perm, snapshot } = await Permission.db.transaction(async session => {
+      let perm = await Permission.findOne({ tenantId: req.tenantId, role }).session(session);
+      if (!perm) {
+        perm = new Permission({ tenantId: req.tenantId, role });
+      }
 
-    if (typeof maskFinancials === 'boolean') perm.maskFinancials = maskFinancials;
-    if (typeof disableExport === 'boolean') perm.disableExport = disableExport;
+      // Capture state for snapshot before mutating
+      const previousState = {
+        role,
+        deniedPosActions: [...(perm.deniedPosActions || [])],
+        moduleAccess: Object.fromEntries(perm.moduleAccess || new Map()),
+        disabledSections: perm.disabledSections || [],
+        maskFinancials: !!perm.maskFinancials,
+        disableExport: !!perm.disableExport,
+      };
 
-    perm.updatedBy = req.userId;
-    await perm.save();
+      if (deniedPosActions !== undefined) {
+        perm.deniedPosActions = [...new Set(deniedPosActions)];
+      }
 
-    // Create immutable Governance Snapshot
-    const snapshot = await GovernanceSnapshot.create({
-      tenantId: req.tenantId,
-      snapshotType: 'ROLE_POLICY_UPDATE',
-      targetType: 'ROLE',
-      targetIdentifier: role,
-      description: `Updated module governance policy for role ${role}`,
-      reason: reason || 'SuperAdmin policy adjustment',
-      state: { previous: previousState, current: perm.toObject() },
-      performedBy: req.userId,
-      performedByName: req.user ? req.user.name : 'SuperAdmin',
+      if (moduleAccess && typeof moduleAccess === 'object') {
+        const currentMap = perm.moduleAccess || new Map();
+        for (const [modId, level] of Object.entries(moduleAccess)) {
+          if (['HIDDEN', 'READ_ONLY', 'FULL_ACCESS'].includes(level)) {
+            currentMap.set(modId, level);
+          }
+        }
+        perm.moduleAccess = currentMap;
+      }
+
+      if (Array.isArray(disabledSections)) {
+        perm.disabledSections = disabledSections;
+      }
+
+      if (typeof maskFinancials === 'boolean') perm.maskFinancials = maskFinancials;
+      if (typeof disableExport === 'boolean') perm.disableExport = disableExport;
+
+      perm.updatedBy = req.userId;
+      await perm.save({ session });
+
+      // Create immutable Governance Snapshot
+      const [snapshot] = await GovernanceSnapshot.create([{
+        tenantId: req.tenantId,
+        snapshotType: 'ROLE_POLICY_UPDATE',
+        targetType: 'ROLE',
+        targetIdentifier: role,
+        description: `Updated module governance policy for role ${role}`,
+        reason: reason || 'SuperAdmin policy adjustment',
+        state: { previous: previousState, current: perm.toObject() },
+        performedBy: req.userId,
+        performedByName: req.user ? req.user.name : 'SuperAdmin',
+      }], { session });
+      return { perm, snapshot };
     });
 
     await logBusinessEvent({
-      tenantId: req.tenantId,
-      actor: { id: req.userId, email: req.user?.email || 'admin@acustock.com', role: req.userRole },
-      action: 'MODULE_POLICY_UPDATED',
-      entity: { type: 'Governance', id: String(snapshot._id), name: `Role Policy ${role}` },
-      metadata: { role, reason },
+      req, action: 'PERMISSION_UPDATED', entityType: 'Permission', entityId: perm._id,
+      targetRole: role, changes: { snapshotId: snapshot._id, deniedPosActions: perm.deniedPosActions },
     });
 
     // Real-Time Socket.IO broadcast to notify active users of that role
@@ -466,6 +480,7 @@ router.post('/rollback/:snapshotId', async (req, res) => {
       let perm = await Permission.findOne({ tenantId: req.tenantId, role: targetIdentifier });
       if (!perm) perm = new Permission({ tenantId: req.tenantId, role: targetIdentifier });
 
+      if (targetState.deniedPosActions) perm.deniedPosActions = targetState.deniedPosActions;
       if (targetState.moduleAccess) perm.moduleAccess = new Map(Object.entries(targetState.moduleAccess));
       if (Array.isArray(targetState.disabledSections)) perm.disabledSections = targetState.disabledSections;
       if (typeof targetState.maskFinancials === 'boolean') perm.maskFinancials = targetState.maskFinancials;

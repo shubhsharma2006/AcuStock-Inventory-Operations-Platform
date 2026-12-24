@@ -78,6 +78,11 @@ services:
     environment:
       NODE_ENV: production
       PORT: 5001
+      OPS_ENGINEER_IDS: ${OPS_ENGINEER_IDS:-}
+      PHARMACY_DISPENSING_APPROVED: ${PHARMACY_DISPENSING_APPROVED:-false}
+      APP_RELEASE: ${APP_RELEASE:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
       MONGODB_URI: mongodb://mongo:27017/acustock?replicaSet=rs0
       REDIS_URL: "redis://:${REDIS_PASSWORD:?FATAL: REDIS_PASSWORD must be explicitly provided in production}@redis:6379"
       JWT_SECRET: "${JWT_SECRET:?FATAL: JWT_SECRET must be explicitly set to a cryptographically secure random secret (min 32 chars) in production}"
@@ -87,6 +92,8 @@ services:
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET}
+      BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
       WHATSAPP_API_TOKEN: ${WHATSAPP_API_TOKEN}
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID}
       SHIPROCKET_EMAIL: ${SHIPROCKET_EMAIL}
@@ -97,6 +104,22 @@ services:
     networks:
       - acustock-internal
       - acustock-edge
+
+  sales-worker:
+    build: ./backend
+    command: ["node", "src/workers/sales.js"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      APP_RELEASE: ${APP_RELEASE:-}
+      MONGODB_URI: mongodb://mongo:27017/acustock?replicaSet=rs0
+    networks:
+      - acustock-internal
 
   # ── NEXT.JS WEB APP ───────────────────────────────────────
   frontend:

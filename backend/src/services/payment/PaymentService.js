@@ -16,7 +16,7 @@ class PaymentService {
    * Initiate a checkout session or order.
    * Looks up pricing authoritatively from PlanCatalog — never trusts client amounts!
    */
-  async initiateCheckout({ tenantId, planId, currency = 'INR', requestedGateway, customer }) {
+  async initiateCheckout({ tenantId, planId, currency = 'INR', billingCycle = 'MONTHLY', requestedGateway, customer }) {
     if (!tenantId) throw new Error('tenantId is required');
     if (!planId) throw new Error('planId is required');
 
@@ -24,7 +24,7 @@ class PaymentService {
     if (!plan) throw new Error(`Invalid planId: "${planId}"`);
     if (plan.id === 'free') throw new Error('Cannot checkout free tier');
 
-    const priceInfo = getPlanPrice(planId, currency);
+    const priceInfo = getPlanPrice(planId, currency, billingCycle);
     if (!priceInfo || !priceInfo.amountMinor) {
       throw new Error(`Pricing not configured for plan "${planId}" in currency "${currency}"`);
     }
@@ -44,6 +44,7 @@ class PaymentService {
       transactionId,
       tenantId,
       planId: plan.id,
+      billingCycle: priceInfo.billingCycle,
       gateway: gateway.name,
       amountMinor: priceInfo.amountMinor,
       currency: priceInfo.currency,
@@ -51,6 +52,7 @@ class PaymentService {
       customerEmail: customer?.email,
       metadata: {
         planName: plan.name,
+        billingCycle: priceInfo.billingCycle,
         requestedGateway: requestedGateway || 'auto',
         customerName: customer?.name
       }
@@ -67,6 +69,7 @@ class PaymentService {
         tenantId,
         planId: plan.id,
         planName: plan.name,
+        billingCycle: priceInfo.billingCycle,
         transactionId
       },
       customer
@@ -83,6 +86,7 @@ class PaymentService {
       plan: {
         id: plan.id,
         name: plan.name,
+        billingCycle: priceInfo.billingCycle,
         amount: priceInfo.amount,
         amountMinor: priceInfo.amountMinor,
         currency: priceInfo.currency
@@ -95,9 +99,12 @@ class PaymentService {
   /**
    * Verify client-side payment completion callback (e.g. Razorpay modal return or Demo return).
    */
-  async verifyClientPayment({ transactionId, orderId, paymentId, signature, gateway: requestedGateway }) {
+  async verifyClientPayment({ tenantId, transactionId, orderId, paymentId, signature, gateway: requestedGateway }) {
     const query = transactionId ? { transactionId } : { gatewayOrderId: orderId };
-    const transaction = await PaymentTransaction.findOne(query, null, { skipTenantIsolation: true });
+    if (!tenantId || (transactionId && typeof transactionId !== 'string') || (orderId && typeof orderId !== 'string')) {
+      throw new Error('Invalid transaction identity');
+    }
+    const transaction = await PaymentTransaction.findOne({ ...query, tenantId });
 
     if (!transaction) {
       throw new Error('Transaction record not found');
@@ -105,8 +112,12 @@ class PaymentService {
 
     // Security check: Never verify simulated demo transactions in live mode
     const paymentMode = (process.env.PAYMENT_MODE || 'demo').toLowerCase().trim();
-    if (transaction.gateway === 'demo' && paymentMode !== 'demo') {
+    if (transaction.gateway.toLowerCase() === 'demo' && paymentMode !== 'demo') {
       throw new Error('DEMO_PAYMENT_PROHIBITED: Cannot verify demo transactions in live payment mode.');
+    }
+
+    if (!transaction.gatewayOrderId || (orderId && orderId !== transaction.gatewayOrderId)) {
+      throw new Error('Payment order does not match transaction');
     }
 
     // If already marked success (e.g. via fast webhook), return early
@@ -116,33 +127,27 @@ class PaymentService {
 
     const gateway = this.resolver.getGateway(transaction.gateway);
 
-    try {
-      await gateway.verifyPayment({ orderId: orderId || transaction.gatewayOrderId, paymentId, signature });
-
-      // Update transaction status
-      transaction.status = 'SUCCESS';
-      transaction.gatewayPaymentId = paymentId || transaction.gatewayPaymentId;
-      transaction.paidAt = new Date();
-      await transaction.save();
-
-      // Activate tenant subscription
+    await gateway.verifyPayment({ orderId: transaction.gatewayOrderId, paymentId, signature });
+    await PaymentTransaction.db.transaction(async session => {
+      const paid = await PaymentTransaction.findOneAndUpdate({
+        _id: transaction._id, tenantId, gatewayOrderId: transaction.gatewayOrderId, status: { $in: ['PENDING', 'FAILED'] }
+      }, {
+        $set: { status: 'SUCCESS', paidAt: new Date(), ...(paymentId && { gatewayPaymentId: paymentId }) }
+      }, { session, new: true });
+      if (!paid) {
+        if (await PaymentTransaction.exists({ _id: transaction._id, tenantId, status: 'SUCCESS' }).session(session)) return;
+        throw new Error('Transaction cannot be fulfilled');
+      }
       await subscriptionService.activateSubscription({
-        tenantId: transaction.tenantId,
-        planId: transaction.planId,
-        transactionId: transaction.transactionId
+        tenantId,
+        planId: paid.planId,
+        transactionId: paid.transactionId,
+        billingCycle: paid.billingCycle || 'MONTHLY',
+        durationDays: paid.billingCycle === 'ANNUAL' ? 365 : 30,
+        session
       });
-
-      return {
-        success: true,
-        transactionId: transaction.transactionId,
-        status: 'SUCCESS'
-      };
-    } catch (err) {
-      transaction.status = 'FAILED';
-      transaction.errorMessage = err.message;
-      await transaction.save();
-      throw err;
-    }
+    });
+    return { success: true, transactionId: transaction.transactionId, status: 'SUCCESS' };
   }
 
   /**
@@ -233,7 +238,9 @@ class PaymentService {
     await subscriptionService.activateSubscription({
       tenantId: updated.tenantId,
       planId: updated.planId,
-      transactionId: updated.transactionId
+      transactionId: updated.transactionId,
+      billingCycle: updated.billingCycle || 'MONTHLY',
+      durationDays: updated.billingCycle === 'ANNUAL' ? 365 : 30
     });
 
     // Send Payment Receipt Email to tenant owner

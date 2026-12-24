@@ -116,7 +116,7 @@ class ExpiryAlertService {
       remainingQty: { $gt: 0 }
     };
     if (warehouseId) {
-      filter.warehouseId = new mongoose.Types.ObjectId(warehouseId);
+      filter.warehouseId = warehouseId;
     }
 
     const lots = await InventoryLot.find(filter)

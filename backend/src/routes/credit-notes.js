@@ -247,6 +247,9 @@ router.post('/:id/apply', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Credit Note not found' });
     }
 
+    if (creditNote.rmaId || creditNote.returnChannel === 'COUNTER') {
+      return res.status(409).json({ success: false, error: 'Use the original return settlement for this note.' });
+    }
     if (creditNote.status === 'ALLOCATED') {
       return res.status(400).json({ success: false, error: 'Credit Note is already fully allocated' });
     }

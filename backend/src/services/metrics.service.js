@@ -12,6 +12,8 @@ class MetricsService {
     this.httpRequestsTotal = new Map(); // key: "method|route|status" -> count
     this.httpRequestDurationSum = new Map(); // key: "method|route|status" -> sum of duration in ms
     this.httpRequestDurationCount = new Map(); // key: "method|route|status" -> count
+    this.bounds = [5, 10, 25, 50, 100, 200, 300, 500, 1000, 1500, 2000, 5000, 10000, Infinity];
+    this.histograms = new Map();
     this.activeWebSockets = 0;
   }
 
@@ -41,6 +43,9 @@ class MetricsService {
     const normRoute = this.normalizeRoute(route);
     const key = `${method.toUpperCase()}|${normRoute}|${statusCode}`;
 
+    if (!this.histograms.has(key)) this.histograms.set(key, this.bounds.map(() => 0));
+    const buckets = this.histograms.get(key);
+    this.bounds.forEach((limit, i) => { if (durationMs <= limit) buckets[i]++; });
     const currentCount = this.httpRequestsTotal.get(key) || 0;
     this.httpRequestsTotal.set(key, currentCount + 1);
 
@@ -105,9 +110,13 @@ class MetricsService {
 
     // HTTP Request Duration Summary
     lines.push('# HELP acustock_http_request_duration_ms Total execution time of HTTP requests in ms.');
-    lines.push('# TYPE acustock_http_request_duration_ms summary');
+    lines.push('# TYPE acustock_http_request_duration_ms histogram');
     for (const [key, sum] of this.httpRequestDurationSum.entries()) {
       const [method, route, status] = key.split('|');
+      this.histograms.get(key).forEach((total, i) => {
+        const le = this.bounds[i] === Infinity ? '+Inf' : this.bounds[i];
+        lines.push(`acustock_http_request_duration_ms_bucket{method="${method}",route="${route}",status="${status}",le="${le}"} ${total}`);
+      });
       const count = this.httpRequestDurationCount.get(key) || 1;
       lines.push(`acustock_http_request_duration_ms_sum{method="${method}",route="${route}",status="${status}"} ${sum.toFixed(2)}`);
       lines.push(`acustock_http_request_duration_ms_count{method="${method}",route="${route}",status="${status}"} ${count}`);

@@ -1,5 +1,6 @@
 "use client";
 
+import { CustomRoleBuilder } from "@/components/custom-role-builder";
 import { useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -19,6 +20,7 @@ type UserItem = {
   role: Role;
   isActive?: boolean;
   createdAt?: string;
+  assignedWarehouses?: string[];
   assignedWarehouseId?: WarehouseRef | null;
 };
 
@@ -49,7 +51,7 @@ export default function UsersManagementPage() {
   // Assign warehouse modal
   const [assignWhModal, setAssignWhModal] = useState(false);
   const [userToAssign, setUserToAssign] = useState<UserItem | null>(null);
-  const [selectedWarehouseToAssign, setSelectedWarehouseToAssign] = useState("");
+  const [selectedWarehouseToAssign, setSelectedWarehouseToAssign] = useState<string[]>([]);
   const [assignWhError, setAssignWhError] = useState<string | null>(null);
 
   // Query users
@@ -134,10 +136,10 @@ export default function UsersManagementPage() {
   });
 
   const assignWarehouseMutation = useMutation({
-    mutationFn: ({ userId, warehouseId }: { userId: string; warehouseId: string | null }) =>
+    mutationFn: ({ userId, warehouseId }: { userId: string; warehouseId: string[] }) =>
       apiFetch(`/users/${userId}`, {
         method: "PUT",
-        body: JSON.stringify({ assignedWarehouseId: warehouseId }),
+        body: JSON.stringify({ assignedWarehouses: warehouseId }),
       }),
     onSuccess: () => {
       setAssignWhModal(false);
@@ -217,6 +219,7 @@ export default function UsersManagementPage() {
         </button>
       </div>
 
+      <CustomRoleBuilder users={users}/>
       {inviteSuccessMsg && (
         <div className="flex items-center justify-between rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4 text-sm text-emerald-300">
           <div className="flex items-center gap-2">
@@ -301,7 +304,7 @@ export default function UsersManagementPage() {
                     {u.assignedWarehouseId ? (
                       <div>
                         <div className="text-xs font-semibold text-amber-300">
-                          {u.assignedWarehouseId.name}
+                          {u.assignedWarehouseId.name}{(u.assignedWarehouses?.length ?? 0) > 1 ? " +" + (u.assignedWarehouses!.length - 1) : ""}
                         </div>
                         <div className="font-mono text-xs text-slate-500">
                           {u.assignedWarehouseId.code}
@@ -327,7 +330,7 @@ export default function UsersManagementPage() {
                         type="button"
                         onClick={() => {
                           setUserToAssign(u);
-                          setSelectedWarehouseToAssign(u.assignedWarehouseId?._id || "");
+                          setSelectedWarehouseToAssign(u.assignedWarehouses?.length ? u.assignedWarehouses : u.assignedWarehouseId ? [u.assignedWarehouseId._id] : []);
                           setAssignWhError(null);
                           setAssignWhModal(true);
                         }}
@@ -548,30 +551,27 @@ export default function UsersManagementPage() {
               <div>
                 <h2 className="text-lg font-bold text-white">Assign Warehouse Branch</h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Restrict this user to a specific warehouse for all stock operations.
+                  Choose one or more branches for stock operations.
                 </p>
               </div>
               <button type="button" onClick={() => setAssignWhModal(false)} className="rounded-full p-2 text-slate-400 hover:bg-white/10 hover:text-white">✕</button>
             </div>
 
             <div className="rounded-xl border border-amber-400/20 bg-amber-400/10 p-3 text-xs text-amber-200">
-              <strong>📍 Branch Scoping:</strong> Once assigned, <strong>{userToAssign.name || userToAssign.email}</strong> can only perform Stock IN/OUT at their assigned branch. Set to &quot;Global Access&quot; to remove restrictions.
+              <strong>📍 Branch Scoping:</strong> Once assigned, <strong>{userToAssign.name || userToAssign.email}</strong> can only perform Stock IN/OUT at selected branches. Clearing every selection gives access to all branches.
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1">Assigned Warehouse / Branch</label>
-              <select
-                value={selectedWarehouseToAssign}
-                onChange={(e) => setSelectedWarehouseToAssign(e.target.value)}
-                className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white outline-none focus:border-amber-400"
-              >
-                <option value="">— Global Access (no restriction) —</option>
-                {warehouses.map((wh) => (
-                  <option key={wh._id} value={wh._id}>
-                    {wh.name} ({wh.code})
-                  </option>
-                ))}
-              </select>
+              {warehouses.map(wh => (
+                <label key={wh._id} className="flex gap-2 py-1 text-sm text-white">
+                  <input type="checkbox" checked={selectedWarehouseToAssign.includes(wh._id)}
+                    onChange={e => setSelectedWarehouseToAssign(e.target.checked
+                      ? [...selectedWarehouseToAssign, wh._id]
+                      : selectedWarehouseToAssign.filter(id => id !== wh._id))} />
+                  {wh.name} ({wh.code})
+                </label>
+              ))}
             </div>
 
             {assignWhError && (
@@ -588,7 +588,7 @@ export default function UsersManagementPage() {
                 onClick={() =>
                   assignWarehouseMutation.mutate({
                     userId: userToAssign._id,
-                    warehouseId: selectedWarehouseToAssign || null,
+                    warehouseId: selectedWarehouseToAssign,
                   })
                 }
                 className="rounded-xl bg-amber-400 px-5 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-50"

@@ -41,6 +41,11 @@ const stockReservationSchema = new mongoose.Schema({
     required: true,
     min: 1
   },
+  packBreakdown: {
+    sealedBoxes: { type: Number, default: 0, min: 0 },
+    sealedPacks: { type: Number, default: 0, min: 0 },
+    looseUnits: { type: Number, default: 0, min: 0 }
+  },
   status: {
     type: String,
     enum: ['ACTIVE', 'FULFILLED', 'RELEASED', 'EXPIRED'],

@@ -1,3 +1,4 @@
+const { requireModuleAccess } = require('../middleware/requireModuleAccess');
 /**
  * Purchase Orders API
  *
@@ -233,7 +234,7 @@ router.post('/:id/approve', requireAuth, requireRole(['ADMIN']), async (req, res
 });
 
 // ── Receive → Auto StockLedger IN ─────────────────────────────
-router.post('/:id/receive', requireAuth, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
+router.post('/:id/receive', requireAuth, requireModuleAccess('stock-in', 'FULL_ACCESS', 'inventory.stock.receive'), require('../middleware/businessActions').requireBranch('warehouseId'), requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
   const session = await mongoose.startSession();
   try {
     let result;

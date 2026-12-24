@@ -1,8 +1,47 @@
+const { CustomRole, resolveActions } = require('../core/permissions/business');
 const mongoose = require('mongoose');
 const Permission = require('../models/permission');
 const UserPermission = require('../models/UserPermission');
+const Tenant = require('../models/Tenant');
 const { MODULE_REGISTRY, SYSTEM_SECTIONS } = require('../config/modules');
-const logger = require('../utils/logger');
+const { getBusinessProfilePreset } = require('../config/businessProfiles');
+
+
+/**
+ * Loads the tenant's businessProfile and persisted entitlement ceiling.
+ * Legacy tenants inherit profile defaults. Production requires an available tenant record.
+ */
+async function getTenantEntitlementContext(tenantId) {
+  if (process.env.NODE_ENV === 'production' && (!tenantId || mongoose.connection.readyState !== 1)) {
+    throw new Error('Tenant permissions unavailable');
+  }
+  let businessProfile = 'GENERAL_INVENTORY';
+  let enabledModules = null;
+  let capabilities = null;
+  let moduleLabels = null;
+
+  if (tenantId && mongoose.connection && mongoose.connection.readyState === 1) {
+    const tenant = await Tenant.findById(tenantId)
+      .select('businessProfile entitlements')
+      .maxTimeMS(2000)
+      .lean();
+    if (!tenant) throw new Error('Tenant permissions unavailable');
+    businessProfile = tenant.businessProfile || 'GENERAL_INVENTORY';
+    if (tenant.entitlements?.enabledModules?.length) enabledModules = tenant.entitlements.enabledModules;
+    capabilities = tenant.entitlements?.capabilities;
+    moduleLabels = tenant.entitlements?.moduleLabels;
+  }
+
+  const preset = getBusinessProfilePreset(businessProfile);
+  return {
+    businessProfile,
+    profileLabel: preset.label,
+    enabledModules: enabledModules || preset.enabledModules,
+    capabilities: capabilities || preset.capabilities,
+    moduleLabels: moduleLabels || preset.moduleLabels,
+    allowedUoms: preset.allowedUoms,
+  };
+}
 
 // Find section for a given module ID
 function getSectionForModule(moduleId) {
@@ -14,124 +53,24 @@ function getSectionForModule(moduleId) {
   return null;
 }
 
-/**
- * Resolves the effective module access level for a user within a tenant.
- * Hierarchy:
- *   1. SUPER_ADMIN -> Always FULL_ACCESS
- *   2. User-specific custom override (if not expired)
- *   3. User-specific section override
- *   4. Role-level module access
- *   5. Role-level section disabled list
- *   6. Canonical module default
- *
- * @returns {Promise<{ access: 'HIDDEN' | 'READ_ONLY' | 'FULL_ACCESS', maskFinancials: boolean, disableExport: boolean, appliedPersonaId: string | null }>}
- */
-async function resolveEffectiveModuleAccess(tenantId, userId, userRole, moduleId) {
-  // 1. SuperAdmin immunity
+// Navigation and route guards must use exactly the same decision.
+async function resolveEffectiveModuleAccess(tenantId, userId, userRole, moduleId, entitlementOverride = null) {
   if (userRole === 'SUPER_ADMIN') {
-    return {
-      access: 'FULL_ACCESS',
-      maskFinancials: false,
-      disableExport: false,
-      appliedPersonaId: null,
-    };
+    return { access: 'FULL_ACCESS', maskFinancials: false, disableExport: false, appliedPersonaId: null };
   }
-
-  const sectionId = getSectionForModule(moduleId);
-
-  // If MongoDB is not connected (e.g. running unit tests without DB daemon), resolve canonically
-  let rolePerm = null;
-  let userPerm = null;
-
-  if (mongoose.connection && mongoose.connection.readyState === 1) {
-    try {
-      [rolePerm, userPerm] = await Promise.all([
-        Permission.findOne({ tenantId, role: userRole }).maxTimeMS(2000),
-        userId ? UserPermission.findOne({ tenantId, userId }).maxTimeMS(2000) : null,
-      ]);
-    } catch (dbErr) {
-      logger.warn('Failed to query permissions from DB, falling back to defaults:', dbErr.message);
-    }
-  }
-
-  const roleMaskFinancials = rolePerm?.maskFinancials || false;
-  const roleDisableExport = rolePerm?.disableExport || false;
-  const effectiveMaskFinancials = userPerm?.maskFinancials != null ? userPerm.maskFinancials : roleMaskFinancials;
-  const effectiveDisableExport = userPerm?.disableExport != null ? userPerm.disableExport : roleDisableExport;
-  const appliedPersonaId = userPerm?.appliedPersonaId || null;
-
-  // 2. Check User-specific module override
-  if (userPerm && userPerm.moduleOverrides) {
-    const override = userPerm.moduleOverrides.get(moduleId) || (userPerm.moduleOverrides[moduleId]);
-    if (override && override.access) {
-      // Check expiration
-      if (override.expiresAt && new Date(override.expiresAt) < new Date()) {
-        logger.info(`User override for module ${moduleId} expired at ${override.expiresAt}, falling back to role default`);
-      } else {
-        return {
-          access: override.access,
-          maskFinancials: effectiveMaskFinancials,
-          disableExport: effectiveDisableExport,
-          appliedPersonaId,
-        };
-      }
-    }
-  }
-
-  // 3. Check User-specific section override
-  if (sectionId && userPerm && userPerm.sectionOverrides) {
-    const secOverride = userPerm.sectionOverrides.get(sectionId) ?? userPerm.sectionOverrides[sectionId];
-    if (secOverride === false) {
-      return {
-        access: 'HIDDEN',
-        maskFinancials: effectiveMaskFinancials,
-        disableExport: effectiveDisableExport,
-        appliedPersonaId,
-      };
-    }
-  }
-
-  // 4. Check Role-level disabled sections
-  if (sectionId && rolePerm && Array.isArray(rolePerm.disabledSections)) {
-    if (rolePerm.disabledSections.includes(sectionId)) {
-      return {
-        access: 'HIDDEN',
-        maskFinancials: effectiveMaskFinancials,
-        disableExport: effectiveDisableExport,
-        appliedPersonaId,
-      };
-    }
-  }
-
-  // 5. Check Role-level module access map
-  if (rolePerm && rolePerm.moduleAccess) {
-    const roleAccess = rolePerm.moduleAccess.get(moduleId) || rolePerm.moduleAccess[moduleId];
-    if (roleAccess && ['HIDDEN', 'READ_ONLY', 'FULL_ACCESS'].includes(roleAccess)) {
-      return {
-        access: roleAccess,
-        maskFinancials: effectiveMaskFinancials,
-        disableExport: effectiveDisableExport,
-        appliedPersonaId,
-      };
-    }
-  }
-
-  // 6. Canonical module default
-  const modDef = MODULE_REGISTRY[moduleId];
-  const defaultAccess = modDef?.defaultAccess?.[userRole] || 'FULL_ACCESS';
-
-  return {
-    access: defaultAccess,
-    maskFinancials: effectiveMaskFinancials,
-    disableExport: effectiveDisableExport,
-    appliedPersonaId,
-  };
+  const { modules, actions, maskFinancials, disableExport, appliedPersonaId, businessProfile } =
+    await resolveAllModulesForUser(tenantId, userId, userRole, entitlementOverride);
+  const access = Object.hasOwn(modules, moduleId) ? modules[moduleId] : 'HIDDEN';
+  return { access, actions, maskFinancials, disableExport, appliedPersonaId, businessProfile };
 }
 
 /**
  * Resolves the full map of module permissions for a user (used by /api/permissions/my-modules)
  */
-async function resolveAllModulesForUser(tenantId, userId, userRole) {
+async function resolveAllModulesForUser(tenantId, userId, userRole, entitlementOverride = null) {
+  const entitlementCtx = entitlementOverride || (userRole === 'SUPER_ADMIN' && !tenantId
+    ? getBusinessProfilePreset('GENERAL_INVENTORY') : await getTenantEntitlementContext(tenantId));
+
   if (userRole === 'SUPER_ADMIN') {
     const modules = {};
     for (const key of Object.keys(MODULE_REGISTRY)) {
@@ -139,29 +78,33 @@ async function resolveAllModulesForUser(tenantId, userId, userRole) {
     }
     return {
       modules,
+      actions: resolveActions(userRole, modules),
       disabledSections: [],
       maskFinancials: false,
       disableExport: false,
       appliedPersonaId: null,
+      businessProfile: entitlementCtx.businessProfile,
+      profileLabel: entitlementCtx.profileLabel,
+      capabilities: entitlementCtx.capabilities,
+      moduleLabels: entitlementCtx.moduleLabels,
+      allowedUoms: entitlementCtx.allowedUoms,
     };
   }
 
   let rolePerm = null;
   let userPerm = null;
+  let custom = null;
 
   if (mongoose.connection && mongoose.connection.readyState === 1) {
-    try {
-      [rolePerm, userPerm] = await Promise.all([
-        Permission.findOne({ tenantId, role: userRole }).maxTimeMS(2000),
-        userId ? UserPermission.findOne({ tenantId, userId }).maxTimeMS(2000) : null,
-      ]);
-    } catch (dbErr) {
-      logger.warn('Failed to query all modules from DB, falling back to defaults:', dbErr.message);
-    }
+    [rolePerm, userPerm, custom] = await Promise.all([
+      Permission.findOne({ tenantId, role: userRole }).maxTimeMS(2000),
+      userId ? UserPermission.findOne({ tenantId, userId }).maxTimeMS(2000) : null,
+      userId ? CustomRole.findOne({tenantId,members:userId}).select("actions name").lean().maxTimeMS(2000) : null,
+    ]);
   }
 
-  const effectiveMaskFinancials = userPerm?.maskFinancials != null ? userPerm.maskFinancials : (rolePerm?.maskFinancials || false);
-  const effectiveDisableExport = userPerm?.disableExport != null ? userPerm.disableExport : (rolePerm?.disableExport || false);
+  const effectiveMaskFinancials = Boolean(userPerm?.maskFinancials || rolePerm?.maskFinancials);
+  const effectiveDisableExport = Boolean(userPerm?.disableExport || rolePerm?.disableExport);
   const appliedPersonaId = userPerm?.appliedPersonaId || null;
 
   const modules = {};
@@ -171,67 +114,62 @@ async function resolveAllModulesForUser(tenantId, userId, userRole) {
   if (userPerm?.sectionOverrides) {
     for (const [secId, enabled] of userPerm.sectionOverrides.entries ? userPerm.sectionOverrides.entries() : Object.entries(userPerm.sectionOverrides)) {
       if (enabled === false) disabledSections.add(secId);
-      if (enabled === true) disabledSections.delete(secId);
+
     }
   }
 
   const now = new Date();
 
   for (const [modId, modDef] of Object.entries(MODULE_REGISTRY)) {
-    const secId = modDef.sectionId;
-
-    // Check user override
-    let userOverride = null;
-    if (userPerm?.moduleOverrides) {
-      userOverride = userPerm.moduleOverrides.get ? userPerm.moduleOverrides.get(modId) : userPerm.moduleOverrides[modId];
-    }
-
-    if (userOverride && userOverride.access) {
-      if (!userOverride.expiresAt || new Date(userOverride.expiresAt) >= now) {
-        modules[modId] = userOverride.access;
-        continue;
-      }
-    }
-
-    // Check section disabled
-    if (secId && disabledSections.has(secId)) {
+    // Tenant Entitlement Ceiling (blocks modules outside business profile even for ADMIN owners)
+    if (Array.isArray(entitlementCtx.enabledModules) && !entitlementCtx.enabledModules.includes(modId)) {
       modules[modId] = 'HIDDEN';
       continue;
     }
 
-    // Check role module access
-    let roleAccess = null;
-    if (rolePerm?.moduleAccess) {
-      roleAccess = rolePerm.moduleAccess.get ? rolePerm.moduleAccess.get(modId) : rolePerm.moduleAccess[modId];
-    }
+    const secId = modDef.sectionId;
 
-    if (roleAccess && ['HIDDEN', 'READ_ONLY', 'FULL_ACCESS'].includes(roleAccess)) {
-      modules[modId] = roleAccess;
-      continue;
+    const role = rolePerm?.moduleAccess?.get?.(modId) ?? rolePerm?.moduleAccess?.[modId];
+    const override = userPerm?.moduleOverrides?.get?.(modId) ?? userPerm?.moduleOverrides?.[modId];
+    const user = !override?.expiresAt || new Date(override.expiresAt) >= now ? override?.access : undefined;
+    const decisions = [role, user].filter(value => value != null);
+    if (disabledSections.has(secId) || decisions.some(value => !['READ_ONLY', 'FULL_ACCESS'].includes(value))) {
+      modules[modId] = 'HIDDEN';
+    } else if (decisions.includes('READ_ONLY')) {
+      modules[modId] = 'READ_ONLY';
+    } else {
+      modules[modId] = user || role || modDef.defaultAccess?.[userRole] || 'HIDDEN';
     }
-
-    // Default
-    modules[modId] = modDef.defaultAccess?.[userRole] || 'FULL_ACCESS';
   }
 
   return {
     modules,
+    actions: resolveActions(userRole, modules, rolePerm?.deniedPosActions, custom, effectiveDisableExport),
+    customRole: custom?.name || null,
     disabledSections: Array.from(disabledSections),
     maskFinancials: effectiveMaskFinancials,
     disableExport: effectiveDisableExport,
     appliedPersonaId,
+    businessProfile: entitlementCtx.businessProfile,
+    profileLabel: entitlementCtx.profileLabel,
+    capabilities: entitlementCtx.capabilities,
+    moduleLabels: entitlementCtx.moduleLabels,
+    allowedUoms: entitlementCtx.allowedUoms,
   };
 }
 
 /**
  * Express Middleware to guard routes against disabled or read-only module access.
  */
-function requireModuleAccess(moduleId, requiredAccess = 'READ_ONLY') {
+function requireModuleAccess(moduleId, requiredAccess = 'READ_ONLY', action = null) {
   return async (req, res, next) => {
     try {
-      if (req.userRole === 'SUPER_ADMIN') return next();
+      if (req.userRole === 'SUPER_ADMIN') {
+        req.actions = resolveActions('SUPER_ADMIN', Object.fromEntries(Object.keys(MODULE_REGISTRY).map(key => [key,'FULL_ACCESS'])));
+        return next();
+      }
 
-      const { access, maskFinancials, disableExport } = await resolveEffectiveModuleAccess(
+      const { access, actions, maskFinancials, disableExport } = await resolveEffectiveModuleAccess(
         req.tenantId,
         req.userId,
         req.userRole,
@@ -259,14 +197,18 @@ function requireModuleAccess(moduleId, requiredAccess = 'READ_ONLY') {
         }
       }
 
+      if (action && (!actions?.[action] ||
+          (action === 'pos.return.create' && req.body?.completeRefundNow && !actions['pos.refund.approve']))) {
+        return res.status(403).json({ success: false, error: 'This action is not permitted.', code: 'RBAC_ACCESS_DENIED' });
+      }
+      req.actions = actions;
       req.moduleAccess = access;
       req.maskFinancials = maskFinancials;
       req.disableExport = disableExport;
 
       next();
     } catch (err) {
-      logger.error(`requireModuleAccess error on module ${moduleId}:`, err);
-      res.status(500).json({ success: false, error: 'Module authorization check failed' });
+      next(err);
     }
   };
 }
@@ -276,4 +218,5 @@ module.exports = {
   resolveAllModulesForUser,
   requireModuleAccess,
   getSectionForModule,
+  getTenantEntitlementContext,
 };

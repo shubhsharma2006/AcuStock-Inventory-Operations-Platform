@@ -10,7 +10,7 @@ router.use(requireTenantId);
 router.use(requireRole(['ADMIN', 'SUPER_ADMIN']));
 
 // Cloud backups inspection & sync (declared before /:id)
-router.get('/cloud', async (req, res) => {
+router.get('/cloud', requireRole(['SUPER_ADMIN']), async (req, res) => {
   const isConfigured = s3BackupService.isConfigured();
   const backups = await s3BackupService.listCloudBackups();
   res.json({
@@ -21,7 +21,7 @@ router.get('/cloud', async (req, res) => {
   });
 });
 
-router.post('/sync-cloud', async (req, res) => {
+router.post('/sync-cloud', requireRole(['SUPER_ADMIN']), async (req, res) => {
   try {
     const result = await s3BackupService.syncLatestBackup();
     res.json({ success: true, result });

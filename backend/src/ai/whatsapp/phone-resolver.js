@@ -27,17 +27,19 @@ class PhoneResolver {
    */
   async resolveSecurityContext(incomingPhone) {
     const cleanNumber = this.normalizePhone(incomingPhone);
-    if (!cleanNumber) {
+    if (!/^[1-9][0-9]{6,14}$/.test(cleanNumber)) {
       return { authenticated: false, error: 'INVALID_PHONE_FORMAT' };
     }
 
-    // Match exact digits or last 10 digits (national format)
-    const last10Digits = cleanNumber.slice(-10);
-
-    const user = await User.findOne({
-      phone: { $regex: new RegExp(last10Digits + '$') },
-      isActive: true
-    }).populate('tenantId');
+    // Match all international digits while allowing formatting in stored phone numbers.
+    const separators = '[ ()-]*';
+    const exactPhone = new RegExp('^\\+?' + separators + cleanNumber.split('').join(separators) + separators + '$');
+    const matches = await User.find({
+      phone: exactPhone,
+      isActive: true,
+      employmentStatus: { $ne: 'TERMINATED' }
+    }).limit(2).populate('tenantId');
+    const user = matches.length === 1 ? matches[0] : null;
 
     if (!user) {
       logger.warn(`WhatsApp incoming from unregistered phone: [${incomingPhone}]`);
@@ -48,7 +50,7 @@ class PhoneResolver {
       };
     }
 
-    if (!user.tenantId || !user.tenantId._id) {
+    if (!user.tenantId?.isActive || ['SUSPENDED', 'CANCELED'].includes(user.tenantId.status)) {
       logger.warn(`WhatsApp user [${user.email}] has no active tenant assigned.`);
       return {
         authenticated: false,

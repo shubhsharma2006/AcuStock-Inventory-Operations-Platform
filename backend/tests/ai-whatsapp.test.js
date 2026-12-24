@@ -34,7 +34,9 @@ describe('AcuStock Phase 3: AI WhatsApp Assistant', () => {
 
   before(async () => {
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(TEST_DB);
+      await mongoose.connect(process.env.PHARMACY_LIVE_MONGO_URI || TEST_DB, {
+        dbName: new URL(TEST_DB).pathname.slice(1),
+      });
     }
 
     // Create Tenants
@@ -115,7 +117,7 @@ describe('AcuStock Phase 3: AI WhatsApp Assistant', () => {
   });
 
   test('WhatsApp Message Flow: Dispatches query to AcuBot with isolated tenant context', async () => {
-    const { authenticated, securityContext } = await phoneResolver.resolveSecurityContext('9876543210');
+    const { authenticated, securityContext } = await phoneResolver.resolveSecurityContext('919876543210');
     assert.strictEqual(authenticated, true);
 
     const botResponse = await agent.chat({

@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Warehouse = require('../models/Warehouse');
 const StockLedger = require('../models/StockLedger');
 const { requireAuth, requireRole, requireTenantId, validateObjectId } = require('../middleware/auth');
+const checkPlanLimits = require('../middleware/checkPlanLimits');
 
 const router = express.Router();
 router.use(requireTenantId);
@@ -128,7 +129,7 @@ router.get('/:id/stock', requireAuth, validateObjectId, async (req, res) => {
 });
 
 // POST /api/warehouses - Create warehouse
-router.post('/', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), async (req, res) => {
+router.post('/', requireAuth, requireRole(['ADMIN', 'SUPER_ADMIN']), checkPlanLimits('maxWarehouses'), async (req, res) => {
   try {
     const { name, code, address, contactPerson, phone, email, isDefault, capacity, notes } = req.body;
 

@@ -1,3 +1,6 @@
+const Warehouse = require('../models/Warehouse');
+const { branches } = require('../middleware/businessActions');
+const { logBusinessEvent } = require('../utils/auditHelper');
 const express = require('express');
 const User = require('../models/User');
 const { requireAuth, requireRole, requireTenantId, validateObjectId } = require('../middleware/auth');
@@ -193,6 +196,15 @@ router.put('/:id', requireAuth, validateObjectId, requireRole(['ADMIN', 'MANAGER
       }
     }
 
+    if (req.body.companyId !== undefined) {
+      if (!['ADMIN', 'SUPER_ADMIN'].includes(req.userRole)) return res.sendStatus(403);
+      const companyId = req.body.companyId;
+      if (companyId !== null && !await require('../models/Company').exists({ _id: companyId, tenantId: req.tenantId })) {
+        return res.status(400).json({ message: 'Invalid partner company' });
+      }
+      userToUpdate.companyId = companyId;
+    }
+
     // Managers can only update users, not other managers or admins
     if (req.user.role === 'MANAGER' && userToUpdate.role !== 'USER') {
       return res.status(403).json({ message: 'Managers can only update users' });
@@ -237,8 +249,20 @@ router.put('/:id', requireAuth, validateObjectId, requireRole(['ADMIN', 'MANAGER
     userToUpdate.email = email || userToUpdate.email;
     userToUpdate.phone = phone || userToUpdate.phone;
     userToUpdate.role = role || userToUpdate.role;
-    if (assignedWarehouseId !== undefined) {
-      userToUpdate.assignedWarehouseId = assignedWarehouseId ? assignedWarehouseId : null;
+    const previousBranches = branches({user:userToUpdate}).map(String);
+    const changingBranches = assignedWarehouseId !== undefined || req.body.assignedWarehouses !== undefined;
+    if (changingBranches) {
+      const selected = req.body.assignedWarehouses ?? (assignedWarehouseId ? [assignedWarehouseId] : []);
+      if (!Array.isArray(selected) || selected.some(id => typeof id !== 'string' || !/^[a-f0-9]{24}$/i.test(id))) {
+        return res.status(400).json({message:'Invalid branch selection'});
+      }
+      const allowed = branches(req).map(String);
+      if (allowed.length && (!selected.length || !previousBranches.length ||
+          [...previousBranches,...selected].some(id => !allowed.includes(id)))) return res.sendStatus(403);
+      const count = await Warehouse.countDocuments({tenantId:req.tenantId,isActive:true,_id:{$in:selected}});
+      if (count !== selected.length) return res.sendStatus(403);
+      userToUpdate.assignedWarehouses = selected;
+      userToUpdate.assignedWarehouseId = selected[0] || null;
     }
     const prevIsActive = userToUpdate.isActive;
     userToUpdate.isActive = isActive !== undefined ? isActive : userToUpdate.isActive;
@@ -251,6 +275,10 @@ router.put('/:id', requireAuth, validateObjectId, requireRole(['ADMIN', 'MANAGER
     // Use validateModifiedOnly to avoid triggering validation on unchanged fields
     await userToUpdate.save({ validateModifiedOnly: true });
     
+    if (changingBranches) {
+      await logBusinessEvent({req,action:'PERMISSION_UPDATED',entityType:'User',entityId:userToUpdate._id,
+        changes:{before:{branches:previousBranches},after:{branches:userToUpdate.assignedWarehouses}}});
+    }
     // Emit real-time update for user modification
     if (global.emitRealTimeUpdate) {
       global.emitRealTimeUpdate('user-update', {

@@ -40,6 +40,9 @@ const shipmentSchema = new mongoose.Schema({
   },
 
   // Customer Details
+  companyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company' },
+  ndrInstructionHash: { type: String, select: false },
+  ndrInstructionExpires: { type: Date, select: false },
   companyName: {
     type: String,
     trim: true

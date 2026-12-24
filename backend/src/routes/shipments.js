@@ -352,8 +352,13 @@ router.post('/', requireAuth, requireRole(['ADMIN', 'MANAGER']), validateRequest
       }
     }
 
+    const companyId = req.body.companyId;
+    if (companyId && !await require('../models/Company').exists({ _id: companyId, tenantId: req.tenantId }).session(session)) {
+      throw new Error('Invalid shipment company');
+    }
     // Create shipment
     const shipment = new Shipment({
+      companyId,
       productId,
       productName: item.name,
       model,

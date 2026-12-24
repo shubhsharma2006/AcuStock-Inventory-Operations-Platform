@@ -361,6 +361,10 @@ router.post('/authenticate', async (req, res) => {
       details: isRecovery ? 'Authenticated via single-use backup recovery code' : 'Authenticated via TOTP Authenticator'
     });
 
+    if (user.forcePasswordReset) {
+      return require('../utils/passwordChangeSession').issuePasswordChangeSession(user, res);
+    }
+
     // Generate authenticated JWTs
     const tokenPayload = {
       _id:          user._id,
@@ -373,7 +377,7 @@ router.post('/authenticate', async (req, res) => {
 
     const accessToken = jwt.sign(tokenPayload, process.env.JWT_SECRET, { expiresIn: '15m' });
     const refreshToken = jwt.sign(
-      { userId: user._id, tokenVersion: user.tokenVersion || 0 },
+      { _id: user._id, userId: user._id, type: 'refresh', tokenVersion: user.tokenVersion || 0 },
       process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );

@@ -1,4 +1,4 @@
-import { ProductsView } from "@/components/feature-shells";
+import { ProductsAdaptiveHost } from "@/components/pharmacy/ProductsAdaptiveHost";
 import type { Role } from "@/lib/acustock";
 
 function normalizeRole(value: string | undefined | null): Role | null {
@@ -18,5 +18,5 @@ export default async function ProductsRoute({
   const { role: rawRole } = await params;
   const role = normalizeRole(rawRole);
   if (!role) return <div className="glass-panel rounded-[1.75rem] p-8 text-slate-300">Unknown role: {rawRole}</div>;
-  return <ProductsView role={role} />;
+  return <ProductsAdaptiveHost role={role} />;
 }

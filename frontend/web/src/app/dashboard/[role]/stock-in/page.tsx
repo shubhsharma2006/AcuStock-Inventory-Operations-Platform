@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "@/hooks/use-session";
+import { useMyModules } from "@/hooks/use-module-permission";
+import { ModuleGuard } from "@/components/ModuleGuard";
+import { PharmacyBatchReceivingWorkbench } from "@/components/pharmacy/PharmacyBatchReceivingWorkbench";
+import { SoftwareMigrationWizard } from "@/components/intelligence/SoftwareMigrationWizard";
 import { InvoiceOcrModal } from "@/components/ai/invoice-ocr-modal";
 import { SearchableSelect, type SearchableSelectOption } from "@/components/ui/searchable-select";
 
@@ -50,6 +54,13 @@ type WarehouseItem = {
 export default function StockInPage() {
   const router = useRouter();
   const { user } = useSession();
+  const { businessProfile } = useMyModules();
+  const isPharmacy =
+    businessProfile === "PHARMACY_RETAIL" ||
+    businessProfile === "PHARMA_WHOLESALE" ||
+    businessProfile === "PHARMACY_HYBRID";
+  const [useStandardStockIn, setUseStandardStockIn] = useState(false);
+  const [showMigrationWizard, setShowMigrationWizard] = useState(false);
   const queryClient = useQueryClient();
 
   // Form states
@@ -411,8 +422,72 @@ export default function StockInPage() {
     }
   }
 
+  if (showMigrationWizard) {
+    return (
+      <ModuleGuard moduleId="stock-in">
+        <div className="mx-auto max-w-5xl space-y-4">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowMigrationWizard(false)}
+              className="rounded-lg border border-white/10 bg-slate-900/60 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+            >
+              ← Back to Stock Receiving
+            </button>
+          </div>
+          <SoftwareMigrationWizard warehouseId={warehouseId} />
+        </div>
+      </ModuleGuard>
+    );
+  }
+
+  if (isPharmacy && !useStandardStockIn) {
+    return (
+      <ModuleGuard moduleId="stock-in">
+        <div className="mx-auto max-w-6xl space-y-4">
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMigrationWizard(true)}
+              className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/20"
+            >
+              Migrate from Marg / Vyapar / Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => setUseStandardStockIn(true)}
+              className="rounded-lg border border-white/10 bg-slate-900/60 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+            >
+              Switch to Standard Stock IN
+            </button>
+          </div>
+          <PharmacyBatchReceivingWorkbench />
+        </div>
+      </ModuleGuard>
+    );
+  }
+
   return (
+    <ModuleGuard moduleId="stock-in">
     <div className="mx-auto max-w-4xl space-y-6">
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => setShowMigrationWizard(true)}
+          className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/20"
+        >
+          Migrate from Marg / Vyapar / Excel
+        </button>
+        {isPharmacy && (
+          <button
+            type="button"
+            onClick={() => setUseStandardStockIn(false)}
+            className="rounded-lg border border-white/10 bg-slate-900/60 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+          >
+            Switch to Pharmacy Batch Receiving
+          </button>
+        )}
+      </div>
       {/* Header with AI Invoice OCR Trigger */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
@@ -988,5 +1063,6 @@ export default function StockInPage() {
         products={products}
       />
     </div>
+    </ModuleGuard>
   );
 }

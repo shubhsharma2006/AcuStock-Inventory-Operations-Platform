@@ -20,6 +20,17 @@ const router = express.Router();
 /**
  * Mask PII for public customer tracking page (e.g. "Rahul Sharma" -> "R**** S****")
  */
+function parseInstructionGrant(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^([a-f0-9]{24})\.([a-f0-9]{64})$/.exec(value);
+  if (!match) return null;
+  return {
+    tenantId: match[1],
+    ndrInstructionHash: require('node:crypto').createHash('sha256').update(match[2]).digest('hex'),
+    ndrInstructionExpires: { $gt: new Date() }
+  };
+}
+
 function maskName(name) {
   if (!name) return 'Customer';
   const parts = name.trim().split(/\s+/);
@@ -38,16 +49,18 @@ router.get('/public/:reference', async (req, res) => {
     const queryCode = rawRef.toUpperCase();
 
     // 1. Try resolving as a Customer Shipment (by Reference or AWB)
+    const grant = parseInstructionGrant(req.get('x-delivery-instruction'));
     let shipment = await Shipment.findOne({
+      ...grant,
       $or: [{ reference: queryCode }, { awb: queryCode }]
     })
-      .populate('productId', 'name shortName')
-      .populate('transporterId', 'name code trackingUrlPattern')
+      .populate({ path: 'productId', select: 'name shortName', ...(grant && { match: { tenantId: grant.tenantId } }) })
+      .populate({ path: 'transporterId', select: 'name code trackingUrlPattern', ...(grant && { match: { tenantId: grant.tenantId } }) })
       .lean();
 
     if (shipment) {
       const tenant = await Tenant.findById(shipment.tenantId, { name: 1, branding: 1 }).lean();
-      const events = await TrackingEvent.find({ shipmentId: shipment._id })
+      const events = await TrackingEvent.find({ shipmentId: shipment._id, tenantId: shipment.tenantId })
         .sort({ recordedAt: 1 })
         .lean();
 
@@ -271,43 +284,25 @@ router.post('/public/:reference/ndr-instruction', async (req, res) => {
       });
     }
 
-    const shipment = await Shipment.findOne({
-      $or: [{ reference: queryCode }, { awb: queryCode }]
-    });
-
-    if (!shipment) {
-      // Allow demo response
-      if (queryCode.startsWith('SHP-') || queryCode.startsWith('BSHP-')) {
-        return res.json({
-          success: true,
-          message: 'Delivery re-attempt instructions recorded successfully (Simulation)',
-          instruction: { action, preferredDate, preferredTimeSlot, comments, status: 'RECEIVED' }
-        });
-      }
-      return res.status(404).json({ message: 'Shipment reference not found' });
-    }
-
-    shipment.ndrDetails = {
-      ...shipment.ndrDetails,
-      action,
-      preferredDate: preferredDate ? new Date(preferredDate) : undefined,
-      preferredTimeSlot: preferredTimeSlot || '',
-      alternatePhone: alternatePhone || '',
-      alternateAddress: alternateAddress || '',
-      customerComments: comments || '',
-      instructionStatus: 'RECEIVED',
-      lastAttemptAt: new Date()
-    };
-
-    // Transition shipment status back to IN_TRANSIT if it was in NDR
-    shipment.status = 'IN_TRANSIT';
-    shipment.statusHistory.push({
-      status: 'IN_TRANSIT',
-      timestamp: new Date(),
-      notes: `Customer submitted NDR instruction: ${action}. ${comments || ''}`
-    });
-
-    await shipment.save();
+    const grant = parseInstructionGrant(req.body.instruction);
+    if (!grant) return res.sendStatus(403);
+    const shipment = await Shipment.findOneAndUpdate({
+      ...grant, reference: queryCode, status: 'NDR'
+    }, {
+      $set: {
+        status: 'IN_TRANSIT',
+        'ndrDetails.action': action,
+        'ndrDetails.preferredDate': preferredDate ? new Date(preferredDate) : null,
+        'ndrDetails.preferredTimeSlot': preferredTimeSlot || '',
+        'ndrDetails.alternatePhone': alternatePhone || '',
+        'ndrDetails.alternateAddress': alternateAddress || '',
+        'ndrDetails.customerComments': comments || '',
+        'ndrDetails.instructionStatus': 'RECEIVED'
+      },
+      $unset: { ndrInstructionHash: 1, ndrInstructionExpires: 1 },
+      $push: { statusHistory: { status: 'IN_TRANSIT', timestamp: new Date(), notes: 'Recipient submitted NDR instruction' } }
+    }, { new: true, runValidators: true });
+    if (!shipment) return res.sendStatus(403);
 
     // Log tracking event
     await TrackingEvent.create({

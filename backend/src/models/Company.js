@@ -1,6 +1,10 @@
 const mongoose = require('mongoose');
 
 const companySchema = new mongoose.Schema({
+  warehouseId: {type:mongoose.Schema.Types.ObjectId, ref:'Warehouse', index:true},
+  historyConsent: {
+    granted:Boolean, purpose:String, recordedAt:Date, recordedBy:mongoose.Schema.Types.ObjectId,
+  },
   name: {
     type: String,
     required: true,
@@ -12,7 +16,8 @@ const companySchema = new mongoose.Schema({
     required: true,
     lowercase: true,
     trim: true,
-    match: [/^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/, 'Please enter a valid email']
+    maxlength: 254,
+    match: [/^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,63}$/, 'Please enter a valid email']
   },
   phone: {
     type: String,
@@ -127,6 +132,45 @@ const companySchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'SupplierProfile',
     default: null
+  },
+  // Pharma Wholesale Buyer Trade & Regulatory Profile
+  priceTier: {
+    type: String,
+    enum: ['STANDARD', 'WHOLESALE_A', 'WHOLESALE_B', 'HOSPITAL', 'INSTITUTION'],
+    default: 'STANDARD'
+  },
+  stateCode: {
+    type: String,
+    trim: true,
+    default: '27'
+  },
+  complianceProfile: {
+    drugLicenseNo: { type: String, trim: true, uppercase: true, default: '' },
+    drugLicenseExpiry: { type: Date, default: null },
+    drugLicenseType: {
+      type: String,
+      enum: ['RETAIL_20_21', 'WHOLESALE_20B_21B', 'HOSPITAL', 'INSTITUTION', 'EXEMPT'],
+      default: 'RETAIL_20_21'
+    },
+    licenseExempt: { type: Boolean, default: false }
+  },
+  beatPlan: {
+    beatName: { type: String, trim: true, default: '' },
+    visitDay: {
+      type: String,
+      enum: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN', ''],
+      default: '',
+    },
+    assignedRepId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    lastCheckInAt: { type: Date, default: null },
+    lastCheckInCoords: {
+      lat: { type: Number, default: null },
+      lng: { type: Number, default: null },
+    },
   },
   isActive: {
     type: Boolean,

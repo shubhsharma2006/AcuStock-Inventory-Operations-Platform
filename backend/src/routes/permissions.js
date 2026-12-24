@@ -21,6 +21,7 @@ const logger     = require('../utils/logger');
 
 const router = express.Router();
 router.use(requireTenantId);
+router.use('/custom-roles', require('./customRoles'));
 
 // Fields that are permanently hard-locked regardless of input
 const HARD_LOCKED = ['canEditStock', 'canDeleteStock', 'canManageAdmins'];

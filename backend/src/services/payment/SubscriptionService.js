@@ -14,12 +14,12 @@ class SubscriptionService {
    * @param {number} [params.durationDays=30]
    * @returns {Promise<Object>} Updated tenant
    */
-  async activateSubscription({ tenantId, planId, transactionId, durationDays = 30 }) {
+  async activateSubscription({ tenantId, planId, transactionId, durationDays = 30, billingCycle = 'MONTHLY', session }) {
     if (!tenantId) throw new Error('tenantId is required to activate subscription');
     const plan = getPlan(planId);
     if (!plan) throw new Error(`Invalid planId: "${planId}"`);
 
-    const tenant = await Tenant.findById(tenantId);
+    const tenant = await Tenant.findById(tenantId, null, { session });
     if (!tenant) throw new Error(`Tenant not found with ID: ${tenantId}`);
 
     // Fair Renewal Arithmetic:
@@ -28,10 +28,12 @@ class SubscriptionService {
     const now = Date.now();
     const currentExpiry = tenant.planExpiresAt ? new Date(tenant.planExpiresAt).getTime() : 0;
     const baseTime = Math.max(currentExpiry, now);
-    const durationMs = durationDays * 24 * 60 * 60 * 1000;
+    const resolvedDays = billingCycle === 'ANNUAL' && durationDays === 30 ? 365 : durationDays;
+    const durationMs = resolvedDays * 24 * 60 * 60 * 1000;
     const newExpiryDate = new Date(baseTime + durationMs);
 
     tenant.plan = plan.id;
+    tenant.billingCycle = billingCycle === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
     tenant.subscriptionStatus = 'ACTIVE';
     tenant.status = 'ACTIVE';
     tenant.planExpiresAt = newExpiryDate;
@@ -39,10 +41,13 @@ class SubscriptionService {
     tenant.limits = {
       maxUsers: plan.limits.maxUsers,
       maxItems: plan.limits.maxItems,
-      maxStorage: plan.limits.maxStorage
+      maxWarehouses: plan.limits.maxWarehouses ?? 1,
+      maxStorage: plan.limits.maxStorage,
+      maxAiQueries: plan.limits.maxAiQueries ?? 50,
+      maxOcrScans: plan.limits.maxOcrScans ?? 10
     };
 
-    await tenant.save();
+    await tenant.save({ session });
 
     logger.info(`Subscription activated: Tenant "${tenant.name}" (${tenant._id}) upgraded to "${plan.name}", valid until ${newExpiryDate.toISOString()}`);
 
@@ -51,6 +56,7 @@ class SubscriptionService {
       tenantId: tenant._id,
       plan: plan.id,
       planName: plan.name,
+      billingCycle: tenant.billingCycle,
       subscriptionStatus: tenant.subscriptionStatus,
       planExpiresAt: tenant.planExpiresAt,
       limits: tenant.limits
@@ -72,13 +78,17 @@ class SubscriptionService {
 
     const freePlan = getPlan('free');
     tenant.plan = 'free';
+    tenant.billingCycle = 'MONTHLY';
     tenant.subscriptionStatus = 'CANCELED';
     tenant.planExpiresAt = null;
     tenant.billingUpdatedAt = new Date();
     tenant.limits = {
       maxUsers: freePlan?.limits?.maxUsers || 5,
       maxItems: freePlan?.limits?.maxItems || 100,
-      maxStorage: freePlan?.limits?.maxStorage || 256
+      maxWarehouses: freePlan?.limits?.maxWarehouses || 1,
+      maxStorage: freePlan?.limits?.maxStorage || 256,
+      maxAiQueries: freePlan?.limits?.maxAiQueries || 50,
+      maxOcrScans: freePlan?.limits?.maxOcrScans || 10
     };
 
     await tenant.save();

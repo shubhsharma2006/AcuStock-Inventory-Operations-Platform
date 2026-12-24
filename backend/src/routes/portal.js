@@ -38,22 +38,25 @@ const logger = require('../utils/logger');
 router.use(requireTenantId);
 router.use(requireAuth);
 
-// Helper to resolve company for external portal user or query param fallback
-async function resolvePortalCompany(req, type = 'CUSTOMER') {
-  if (req.user?.companyId) {
-    return req.user.companyId;
+// Bind each partner request to a company of the correct type in this tenant.
+router.use(async (req, res, next) => {
+  try {
+    const preview = ['ADMIN', 'SUPER_ADMIN'].includes(req.user.role);
+    const companyId = req.user.companyId || (preview && req.query.companyId);
+    if ((!companyId && !preview) || (companyId && !mongoose.isObjectIdOrHexString(companyId))) {
+      return res.sendStatus(403);
+    }
+    const type = req.path.startsWith('/supplier/') ? 'SUPPLIER' : 'CUSTOMER';
+    const company = await Company.findOne({
+      tenantId: req.tenantId, type: { $in: [type, 'BOTH'] }, ...(companyId && { _id: companyId })
+    }).select('_id');
+    if (!company) return res.sendStatus(403);
+    req.portalCompanyId = company._id;
+    next();
+  } catch (err) {
+    next(err);
   }
-  // If internal staff/admin is viewing portal preview for a specific company
-  if (req.query.companyId && mongoose.Types.ObjectId.isValid(req.query.companyId)) {
-    return req.query.companyId;
-  }
-  // Fallback: pick the first company of this type in the tenant
-  const comp = await Company.findOne({
-    tenantId: req.tenantId,
-    type: { $in: [type, 'BOTH'] }
-  }).select('_id');
-  return comp?._id || null;
-}
+});
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 1. CUSTOMER B2B PORTAL
@@ -87,7 +90,7 @@ router.get('/customer/catalog', async (req, res) => {
 // ── GET /api/portal/customer/statement — Live Credit & Ledger ────
 router.get('/customer/statement', async (req, res) => {
   try {
-    const companyId = await resolvePortalCompany(req, 'CUSTOMER');
+    const companyId = req.portalCompanyId;
     if (!companyId) {
       return res.status(404).json({ success: false, error: 'Customer company profile not found' });
     }
@@ -137,7 +140,7 @@ router.get('/customer/statement', async (req, res) => {
 // ── POST /api/portal/customer/orders — Place Wholesale Order ─────
 router.post('/customer/orders', async (req, res) => {
   try {
-    const companyId = await resolvePortalCompany(req, 'CUSTOMER');
+    const companyId = req.portalCompanyId;
     if (!companyId) {
       return res.status(400).json({ success: false, error: 'Customer company profile not found' });
     }
@@ -197,7 +200,7 @@ router.post('/customer/orders', async (req, res) => {
 // ── GET /api/portal/customer/invoices — Own Tax Invoices ──────────
 router.get('/customer/invoices', async (req, res) => {
   try {
-    const companyId = await resolvePortalCompany(req, 'CUSTOMER');
+    const companyId = req.portalCompanyId;
     const invoices = await Invoice.find({ companyId, tenantId: req.tenantId })
       .sort({ invoiceDate: -1 })
       .lean();
@@ -212,8 +215,8 @@ router.get('/customer/invoices', async (req, res) => {
 // ── GET /api/portal/customer/shipments — Live Tracking ────────────
 router.get('/customer/shipments', async (req, res) => {
   try {
-    const companyId = await resolvePortalCompany(req, 'CUSTOMER');
-    const shipments = await Shipment.find({ tenantId: req.tenantId })
+    const companyId = req.portalCompanyId;
+    const shipments = await Shipment.find({ tenantId: req.tenantId, companyId })
       .sort({ createdAt: -1 })
       .limit(20)
       .lean();
@@ -232,9 +235,10 @@ router.get('/customer/shipments', async (req, res) => {
 // ── GET /api/portal/supplier/orders — Open Purchase Orders ────────
 router.get('/supplier/orders', async (req, res) => {
   try {
-    const supplierId = await resolvePortalCompany(req, 'SUPPLIER');
+    const supplierId = req.portalCompanyId;
     const orders = await PurchaseOrder.find({
       tenantId: req.tenantId,
+      'supplier.companyId': supplierId,
       status: { $in: ['sent', 'approved', 'partially_received'] }
     })
       .sort({ createdAt: -1 })
@@ -252,7 +256,7 @@ router.get('/supplier/orders', async (req, res) => {
 router.post('/supplier/orders/:id/ack', async (req, res) => {
   try {
     const { expectedDeliveryDate, supplierNotes } = req.body;
-    const po = await PurchaseOrder.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    const po = await PurchaseOrder.findOne({ _id: req.params.id, tenantId: req.tenantId, 'supplier.companyId': req.portalCompanyId, status: 'sent' });
 
     if (!po) {
       return res.status(404).json({ success: false, error: 'Purchase Order not found' });
@@ -265,7 +269,7 @@ router.post('/supplier/orders/:id/ack', async (req, res) => {
       po.notes = po.notes ? `${po.notes}\n[Supplier Ack]: ${supplierNotes}` : `[Supplier Ack]: ${supplierNotes}`;
     }
 
-    po.status = 'approved';
+    po.acknowledgedAt = new Date();
     await po.save();
 
     res.json({
@@ -282,7 +286,7 @@ router.post('/supplier/orders/:id/ack', async (req, res) => {
 // ── POST /api/portal/supplier/asn — Submit Advanced Shipping Notice
 router.post('/supplier/asn', async (req, res) => {
   try {
-    const supplierId = await resolvePortalCompany(req, 'SUPPLIER');
+    const supplierId = req.portalCompanyId;
     const {
       purchaseOrderId,
       carrierName = '',
@@ -297,6 +301,7 @@ router.post('/supplier/asn', async (req, res) => {
       return res.status(400).json({ success: false, error: 'purchaseOrderId and expectedArrivalDate are required' });
     }
 
+    if (!await PurchaseOrder.exists({ _id: purchaseOrderId, tenantId: req.tenantId, 'supplier.companyId': supplierId })) return res.sendStatus(404);
     const currentYear = new Date().getFullYear();
     const seq = await Counter.getNextSequence(req.tenantId, 'ASN', `ASN-${currentYear}`, 4);
     const asnNumber = `${seq}`;
@@ -304,7 +309,7 @@ router.post('/supplier/asn', async (req, res) => {
     const asn = new ASN({
       asnNumber,
       purchaseOrderId,
-      supplierId: supplierId || new mongoose.Types.ObjectId(),
+      supplierId,
       carrierName,
       vehicleNumber,
       trackingNumber,
@@ -331,9 +336,9 @@ router.post('/supplier/asn', async (req, res) => {
 // ── GET /api/portal/supplier/asns — List Lodged ASNs ─────────────
 router.get('/supplier/asns', async (req, res) => {
   try {
-    const supplierId = await resolvePortalCompany(req, 'SUPPLIER');
+    const supplierId = req.portalCompanyId;
     const asns = await ASN.find({
-      tenantId: req.tenantId
+      supplierId, tenantId: req.tenantId
     })
       .sort({ createdAt: -1 })
       .populate('purchaseOrderId', 'orderNumber poNumber totalAmount status')
@@ -349,9 +354,9 @@ router.get('/supplier/asns', async (req, res) => {
 // ── GET /api/portal/supplier/bills — Submitted Bills & Remittances
 router.get('/supplier/bills', async (req, res) => {
   try {
-    const supplierId = await resolvePortalCompany(req, 'SUPPLIER');
+    const supplierId = req.portalCompanyId;
     const bills = await VendorBill.find({
-      tenantId: req.tenantId
+      supplierId, tenantId: req.tenantId
     })
       .sort({ billDate: -1 })
       .populate('payments')

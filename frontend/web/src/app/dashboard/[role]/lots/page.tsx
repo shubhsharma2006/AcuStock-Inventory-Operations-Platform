@@ -4,6 +4,9 @@ import { useState, useEffect, useMemo } from "react";
 import { useParams } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { useSession } from "@/hooks/use-session";
+import { useMyModules } from "@/hooks/use-module-permission";
+import { ModuleGuard } from "@/components/ModuleGuard";
+import { PharmacyBatchBucketsPanel } from "@/components/pharmacy/PharmacyBatchBucketsPanel";
 import { ResponsiveDataView, type ResponsiveColumn } from "@/components/ui/responsive-data-view";
 import { BarcodeLabelModal } from "@/components/barcode/barcode-label-modal";
 import { Portal } from "@/components/ui/portal";
@@ -57,6 +60,12 @@ export default function LotsPage() {
   const params = useParams();
   const role = (params?.role as Role) || "ADMIN";
   const { user } = useSession();
+  const { businessProfile } = useMyModules();
+  const isPharmacy =
+    businessProfile === "PHARMACY_RETAIL" ||
+    businessProfile === "PHARMA_WHOLESALE" ||
+    businessProfile === "PHARMACY_HYBRID";
+  const [useStandardLots, setUseStandardLots] = useState(false);
 
   const [lots, setLots] = useState<InventoryLot[]>([]);
   const [loading, setLoading] = useState(true);
@@ -448,8 +457,39 @@ export default function LotsPage() {
     </div>
   );
 
+  if (isPharmacy && !useStandardLots) {
+    return (
+      <ModuleGuard moduleId="lots">
+        <div className="space-y-4">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setUseStandardLots(true)}
+              className="rounded-lg border border-white/10 bg-slate-900/60 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+            >
+              Switch to Standard Lots Table
+            </button>
+          </div>
+          <PharmacyBatchBucketsPanel />
+        </div>
+      </ModuleGuard>
+    );
+  }
+
   return (
+    <ModuleGuard moduleId="lots">
     <div className="space-y-6">
+      {isPharmacy && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setUseStandardLots(false)}
+            className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-300"
+          >
+            Switch to 5-Bucket Pharmacy Batch View
+          </button>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -727,5 +767,6 @@ export default function LotsPage() {
         </Portal>
       ) : null}
     </div>
+    </ModuleGuard>
   );
 }

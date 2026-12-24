@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useSession } from "@/hooks/use-session";
+import { isDashboardLanding } from "@/lib/dashboard-route";
 import { useMyModules } from "@/hooks/use-module-permission";
 import { useNotificationsData } from "@/hooks/use-feature-data";
 import { useRealtimeState } from "@/components/realtime-provider";
@@ -134,12 +135,15 @@ function buildNavGroups(
         { label: "Remaining Stock", href: `${basePath}/remaining-stock`, icon: "remaining" },
         { label: "Serial Traceability", href: `${basePath}/serials`, icon: "products" },
         { label: "Warranty Tracking", href: `${basePath}/warranty`, icon: "privacy" },
+        { label: "Schedule H1 Register", href: `${basePath}/schedule-h1-register`, icon: "ledger" },
       ],
     },
     {
       sectionId: "CRM_SALES",
       label: "CRM & Sales Pipeline",
       items: [
+        { label: "Counter Billing", href: `${basePath}/counter-billing`, icon: "billing" },
+        { label: "Trade Orders", href: `${basePath}/trade-orders`, icon: "so" },
         { label: "Deals & Pipeline", href: `${basePath}/crm`, icon: "crm" },
         { label: "Sales Orders", href: `${basePath}/sales-orders`, icon: "so" },
         { label: "Invoices & AR", href: `${basePath}/invoices`, icon: "billing" },
@@ -233,16 +237,30 @@ function buildNavGroups(
     return rawGroups;
   }
 
+  const isRetailPharmacy = moduleHelper.businessProfile === "PHARMACY_RETAIL";
+  const retailExcludedLogistics = new Set([
+    "heavy-freight",
+    "weight-discrepancies",
+    "cod-remittance",
+    "logistics-wallet",
+    "cross-border",
+    "ndr-management",
+  ]);
+
   return rawGroups
     .filter((group) => !moduleHelper.disabledSections.includes(group.sectionId))
     .map((group) => {
       const filteredItems = group.items
         .map((item) => {
           const modId = extractModuleId(item.href, basePath);
-          const isHidden = moduleHelper.isModuleHidden(modId);
+          const isHidden =
+            moduleHelper.isModuleHidden(modId) ||
+            (isRetailPharmacy && retailExcludedLogistics.has(modId));
           const isReadOnly = moduleHelper.isModuleReadOnly(modId);
+          const customLabel = moduleHelper.moduleLabels?.[modId];
           return {
             ...item,
+            label: customLabel || item.label,
             _hidden: isHidden,
             readOnly: isReadOnly,
           };
@@ -270,6 +288,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   const { workspace, subdomain } = useWorkspace();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  const redirected = useRef<string | null>(null);
   // Client-Side Route Protection Guard:
   // If user visits a bookmarked or direct URL for a disabled module, redirect home with notification.
   useEffect(() => {
@@ -284,7 +303,13 @@ export function DashboardShell({ children }: { children: ReactNode }) {
     const sub = pathname.replace(basePath, "").replace(/^\//, "");
     const currentModuleId = sub.split("/")[0] || "dashboard";
 
-    if (currentModuleId && currentModuleId !== "dashboard" && myModules.isModuleHidden(currentModuleId)) {
+    const landing = isDashboardLanding(sub, myModules.modules);
+    if (landing || currentModuleId === "dashboard" || !myModules.isModuleHidden(currentModuleId)) {
+      redirected.current = null;
+      return;
+    }
+    if (redirected.current !== pathname) {
+      redirected.current = pathname;
       router.replace(basePath);
       if (typeof window !== "undefined") {
         window.dispatchEvent(

@@ -1,0 +1,292 @@
+{
+  "title": "AcuStock operations",
+  "uid": "acu-operations",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Checkout p95",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "acu-prom"
+      },
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "h": 8,
+        "w": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(acustock_http_request_duration_ms_bucket{method=\"POST\",route=\"pharmacy:/counter-bills\"}[5m])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "acu-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "title": "Server errors per second",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "acu-prom"
+      },
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "h": 8,
+        "w": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (route) (rate(acustock_http_requests_total{status=~\"5..\"}[5m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "acu-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "Sales worker delay",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "acu-prom"
+      },
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "h": 8,
+        "w": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(acustock_sales_overdue_seconds)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "acu-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "Failed sales jobs",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "acu-prom"
+      },
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "h": 8,
+        "w": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(acustock_sales_failed)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "acu-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "title": "API and database health",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "acu-prom"
+      },
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "h": 8,
+        "w": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"acustock\"} or acustock_mongodb_connection_status",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "acu-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "title": "Firing alerts",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "acu-prom"
+      },
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "h": 8,
+        "w": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ALERTS{alertstate=\"firing\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "acu-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "title": "Recent failures \u00b7 expand a row to open its trace",
+      "datasource": {
+        "type": "loki",
+        "uid": "acu-loki"
+      },
+      "type": "logs",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "h": 8,
+        "w": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=~\"acustock-api|acustock-sales\"} | json | event=~\"request_failure|WORKER_JOB_FAILED\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "acu-loki"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "title": "Pending sales jobs",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "acu-prom"
+      },
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "h": 8,
+        "w": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(acustock_sales_pending)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "acu-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "title": "Checkout failures in five minutes",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "acu-prom"
+      },
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "h": 8,
+        "w": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(acustock_http_requests_total{route=\"pharmacy:/counter-bills\",method=\"POST\",status=~\"5..\"}[5m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "acu-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

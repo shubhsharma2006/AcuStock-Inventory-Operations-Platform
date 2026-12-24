@@ -121,7 +121,7 @@ export default function PublicCustomerTrackingPage() {
   const fetchTracking = async () => {
     if (!reference) return;
     try {
-      const res = await apiFetch<PublicTrackingData>(`/tracking/public/${encodeURIComponent(reference)}`);
+      const res = await apiFetch<PublicTrackingData>(`/tracking/public/${encodeURIComponent(reference)}`, { headers: { "x-delivery-instruction": new URLSearchParams(window.location.hash.slice(1)).get("instruction") || "" } });
       setData(res);
       setError(null);
     } catch (err: any) {
@@ -151,6 +151,7 @@ export default function PublicCustomerTrackingPage() {
       await apiFetch(`/tracking/public/${encodeURIComponent(reference)}/ndr-instruction`, {
         method: 'POST',
         body: JSON.stringify({
+          instruction: new URLSearchParams(window.location.hash.slice(1)).get("instruction"),
           action: ndrAction,
           preferredTimeSlot: ndrTimeSlot,
           comments: ndrComment

@@ -30,6 +30,7 @@ const Counter = require('../models/Counter');
 
 const { requireAuth, requireTenantId } = require('../middleware/auth');
 const { requireModuleAccess } = require('../middleware/requireModuleAccess');
+const { verifyLinkedActionSavings } = require('../services/lossPreventionService');
 const logger = require('../utils/logger');
 
 router.use(requireAuth);
@@ -318,6 +319,15 @@ router.patch('/:id/status', async (req, res) => {
     }
 
     await rma.save();
+
+    if (rma.status === 'COMPLETED' && mongoose.connection.readyState === 1) {
+      await verifyLinkedActionSavings({
+        tenantId: req.tenantId,
+        executedEntityType: 'RMA',
+        executedEntityId: rma._id,
+        verifiedRatio: 1,
+      }).catch(() => {});
+    }
 
     res.json({ success: true, message: `RMA status updated to ${rma.status}`, rma });
   } catch (err) {
