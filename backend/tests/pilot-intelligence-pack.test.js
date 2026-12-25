@@ -44,10 +44,17 @@ test('Pilot Intelligence Pack — Two-Stage Verified ₹ Savings Lifecycle', asy
     const origCounter = Counter.getNextSequence;
     const origTrfCreate = StockTransfer.create;
 
-    LossPreventionAction.findOne = () => action;
+    LossPreventionAction.findOne = () => ({
+      session() {
+        return this;
+      },
+      then(resolve, reject) {
+        return Promise.resolve(action).then(resolve, reject);
+      },
+    });
     action.save = async () => action;
     Counter.getNextSequence = async () => 'TRF-PILOT-1';
-    StockTransfer.create = async (doc) => ({ _id: transferId, ...doc });
+    StockTransfer.create = async ([doc]) => [{ _id: transferId, ...doc }];
 
     try {
       const staged = await approveAndExecuteAction({ tenantId, actionId, userId, userRole: 'ADMIN' });
