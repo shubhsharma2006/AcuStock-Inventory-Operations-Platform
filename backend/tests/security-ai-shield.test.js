@@ -73,7 +73,7 @@ test('AI Shield - Scrubs sensitive credentials from model responses (Egress Guar
       expected: 'Admin password hash found: [REDACTED_PASSWORD_HASH]'
     },
     {
-      raw: 'Connected to ' + ['mongodb+srv://', 'test-user', ':', 'not-a-real-password', '@cluster0.example.invalid/acustock'].join(''),
+      raw: 'Connected to mongodb+srv://test-user:not-a-real-password@cluster0.example.invalid/acustock',
       expected: 'Connected to mongodb+srv://[REDACTED_CREDENTIALS]@cluster0.example.invalid/acustock'
     }
   ];
